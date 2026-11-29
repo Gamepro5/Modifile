@@ -1,16 +1,14 @@
 name: CI
 
-# Every push to a branch and every pull request: build everything, run every
-# test, on both platforms. Releases are release.yml's job; this one exists so
-# a break shows up on the commit that caused it, not on release day.
+# Run by hand only (Actions → CI → Run workflow): build everything, run every
+# test, on both platforms, and build and start the Linux AppImage.
 #
-# On Linux it also builds the AppImage the release ships and starts it under a
-# virtual display, so "the Linux app opens" is checked on every push.
+# Not on every push. The release workflow already builds both platforms and
+# starts the exact binaries it ships before anything is uploaded, so running
+# this first as well only doubled the wait before a release.
 
 on:
-  push:
-    branches: ['**']
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
