@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, bytes, type ModRow, type ProfileView, type Summary, type SyncResult, type VersionRow } from "./api";
-  import { run, toast, openLink, type Progress } from "./state.svelte";
+  import { run, toast, openLink, contextMenu, copyText, type Progress } from "./state.svelte";
   import ProgressBar from "./ProgressBar.svelte";
   import Icon from "./Icon.svelte";
   import Thumb from "./Thumb.svelte";
@@ -103,6 +103,52 @@
       toast("info", `${orphans.length} librar${orphans.length === 1 ? "y is" : "ies are"} no longer needed by anything — filter by Libraries to remove them.`);
     }
   }
+  /// Right-click on a mod. With several selected and this one among them,
+  /// the menu acts on the whole selection.
+  function modMenu(e: MouseEvent, m: ModRow) {
+    focus = m.id;
+    const many = selected.size > 1 && selected.has(m.id);
+    const ids = many ? [...selected] : [m.id];
+    const n = many ? ` ${ids.length} mods` : "";
+    contextMenu(e, [
+      ...(many
+        ? []
+        : [
+            { label: "Show details", icon: "list", run: () => (focus = m.id) },
+            { label: "Open the mod's page", icon: "external", disabled: !m.web_url, run: () => openLink(m.web_url) },
+            { label: "Choose a version…", icon: "pin", disabled: m.manual, run: () => openVersions(m.id) },
+            null,
+          ]),
+      many || m.enabled
+        ? { label: `Disable${n}`, icon: "x", run: () => setEnabled(ids, false) }
+        : { label: "Enable", icon: "check", run: () => setEnabled(ids, true) },
+      ...(many ? [{ label: `Enable${n}`, icon: "check", run: () => setEnabled(ids, true) }] : []),
+      ...(!many && m.enabled && !m.downloaded && !m.manual
+        ? [{ label: "Use a file instead…", icon: "file", run: () => useFileInstead(m.id) }]
+        : []),
+      ...(many ? [] : [{ label: "Copy mod id", icon: "file", run: () => copyText(m.id, "Mod id copied") }]),
+      null,
+      { label: `Remove${n}`, icon: "trash", danger: true, run: () => remove(ids) },
+    ]);
+  }
+
+  /// Stand a file in for a mod that cannot be downloaded: the file replaces
+  /// it, keeping whether it was on and which side it runs on.
+  async function useFileInstead(id: string) {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const file = await open({
+      title: "Choose the mod file to use instead",
+      filters: [{ name: "Mod files", extensions: ["jar", "zip", "dll"] }, { name: "All files", extensions: ["*"] }],
+    });
+    if (typeof file !== "string") return;
+    const added = await run(`use-file-${id}`, "Adding the file", () => api.addFile(view.game, view.name, file, id));
+    if (added) {
+      toast("good", "Using your file for this mod. It is in the profile now and will not try to download again.");
+      focus = added;
+      onchange();
+    }
+  }
+
   async function pin(id: string, version: string | null) {
     await run("mods-edit", "Choosing version", () => api.setPin(view.game, view.name, id, version));
     onchange();
@@ -230,7 +276,8 @@
         </div>
         {#each rows as m (m.id)}
           <div class="tr" class:focus={focus === m.id} class:off={!m.enabled} role="row" tabindex="0"
-            onclick={() => (focus = m.id)} onkeydown={(e) => e.key === "Enter" && (focus = m.id)}>
+            onclick={() => (focus = m.id)} onkeydown={(e) => e.key === "Enter" && (focus = m.id)}
+            oncontextmenu={(e) => modMenu(e, m)}>
             <span><input type="checkbox" checked={selected.has(m.id)} onclick={(e) => e.stopPropagation()} onchange={() => toggle(m.id)} /></span>
             <span class="modcell">
               <Thumb src={summaries[m.id]?.icon_url} label={title(m)} size={35} />
@@ -281,6 +328,18 @@
         </div>
       </div>
       {#if s?.summary}<p class="small muted">{s.summary}</p>{/if}
+
+      {#if current.enabled && !current.downloaded && !downloading && !current.manual}
+        <div class="notice small col">
+          <span>
+            {failedIds.has(current.id) ? "This mod could not be downloaded" : "This mod is not downloaded yet"}{#if failedIds.has(current.id)}:
+              <span class="muted">{lastSync?.outcomes.find((o) => o.id === current!.id)?.detail}</span>{/if}
+          </span>
+          <span class="muted">If someone sends you the file, or you download it from the mod's page yourself, Modifile can
+            use that instead. It is kept like any other mod; it just will not update on its own.</span>
+          <button class="small" onclick={() => useFileInstead(current!.id)}><Icon name="file" size={16} />Use a file instead…</button>
+        </div>
+      {/if}
 
       <div class="kv">
         <span>Installed build</span>

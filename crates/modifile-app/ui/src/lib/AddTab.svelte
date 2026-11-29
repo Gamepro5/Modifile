@@ -1,7 +1,7 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
   import { api, loaderName, type AddOutcome, type Details, type GameView, type Hit, type ProfileView } from "./api";
-  import { run, toast, isBusy, openLink } from "./state.svelte";
+  import { run, toast, isBusy, openLink, contextMenu, copyText } from "./state.svelte";
   import Icon from "./Icon.svelte";
   import Thumb from "./Thumb.svelte";
 
@@ -91,7 +91,16 @@
       {#each hits as hit (hit.id)}
         {@const added = have.has(hit.id)}
         <div class="hit" class:focus={focus?.id === hit.id} role="button" tabindex="0"
-          onclick={() => (focus = hit)} onkeydown={(e) => e.key === "Enter" && (focus = hit)}>
+          onclick={() => (focus = hit)} onkeydown={(e) => e.key === "Enter" && (focus = hit)}
+          oncontextmenu={(e) => contextMenu(e, [
+            added
+              ? { label: "Already in this profile", icon: "check", disabled: true, run: () => {} }
+              : { label: "Add to this profile", icon: "plus", disabled: hit.installable === false, run: () => add(hit.id) },
+            { label: "Show details", icon: "list", run: () => (focus = hit) },
+            { label: "Open its source code", icon: "external", disabled: !hit.source_url, run: () => hit.source_url && openLink(hit.source_url) },
+            null,
+            { label: "Copy mod id", icon: "file", run: () => copyText(hit.id, "Mod id copied") },
+          ])}>
           <Thumb src={hit.icon_url} label={hit.title} size={50} />
           <div class="grow col" style="gap:1px;min-width:0">
             <div class="row"><b class="ellipsis">{hit.title}</b><span class="tiny faint">{hit.source}</span></div>

@@ -192,6 +192,17 @@ fn base64_decode(text: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// The CurseForge file id in one of its CDN URLs, which lay files out as
+/// `/files/<id ÷ 1000>/<id mod 1000>/<name>`.
+fn curseforge_file_id(url: &str) -> Option<u64> {
+    let (_, rest) = url.split_once("forgecdn.net/files/")?;
+    let mut parts = rest.split('/');
+    let high: u64 = parts.next()?.parse().ok()?;
+    let low: u64 = parts.next()?.parse().ok()?;
+    parts.next()?; // the file name must follow
+    (low < 1000).then_some(high * 1000 + low)
+}
+
 impl Bundle {
     /// Build a bundle from a profile, its lock, and its saved configs.
     pub fn build(
@@ -226,7 +237,18 @@ impl Bundle {
                         .pin
                         .clone()
                         .or_else(|| lock.get(&entry.id).map(|l| l.version.clone())),
-                    file: entry.file.clone(),
+                    // A CurseForge mod added by name has no file id of its
+                    // own, but the file it resolved to is in the lock. Ship
+                    // that id: the receiver then asks for one exact file
+                    // instead of searching the project by name and hoping the
+                    // build is among its newest fifty.
+                    file: entry.file.clone().or_else(|| {
+                        (entry.id.kind == crate::source::SourceKind::CurseForge)
+                            .then(|| lock.get(&entry.id))
+                            .flatten()
+                            .and_then(|l| curseforge_file_id(&l.url))
+                            .map(|id| id.to_string())
+                    }),
                     prerelease: entry.prerelease,
                 })
                 .collect(),
@@ -240,6 +262,27 @@ impl Bundle {
     ///
     /// `pin_versions` keeps the exporter's exact releases — the usual choice,
     /// because a shared setup is one that was known to work together.
+    ///
+    /// The profile remembers this pack as its origin and marks every mod as
+    /// the pack's, so a newer `.mfpack` can later be applied over it: the
+    /// pack's mods follow the pack, and anything added afterwards stays.
+    pub fn to_pack_profile(&self, name: &str, pin_versions: bool) -> Profile {
+        let mut profile = self.to_profile(name, pin_versions);
+        for m in &mut profile.mods {
+            m.from_pack = true;
+        }
+        profile.origin = Some(crate::profile::PackOrigin {
+            // A file has no home to check for newer versions; the next one
+            // arrives as a file too.
+            source: String::new(),
+            name: self.name.clone(),
+            version: String::new(),
+            version_id: None,
+            removed: Vec::new(),
+        });
+        profile
+    }
+
     pub fn to_profile(&self, name: &str, pin_versions: bool) -> Profile {
         let mut profile = Profile::new(name, &self.game);
         profile.targets = self.targets.clone();
@@ -427,6 +470,22 @@ mod tests {
             vec![0xff, 0xfe, 0x00, 0x80]
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn curseforge_file_ids_come_back_out_of_cdn_urls() {
+        assert_eq!(
+            curseforge_file_id("https://edge.forgecdn.net/files/8078/537/ftb-quests-fabric-2001.4.22.jar"),
+            Some(8_078_537)
+        );
+        assert_eq!(
+            curseforge_file_id("https://mediafilez.forgecdn.net/files/5698/979/questsadditions.jar"),
+            Some(5_698_979)
+        );
+        // The low part is zero-padded by nothing: 7499/8 is file 7499008.
+        assert_eq!(curseforge_file_id("https://edge.forgecdn.net/files/7499/8/x.jar"), Some(7_499_008));
+        assert_eq!(curseforge_file_id("https://cdn.modrinth.com/data/x/y.jar"), None);
+        assert_eq!(curseforge_file_id("https://edge.forgecdn.net/files/12/3456/x.jar"), None);
     }
 
     #[test]

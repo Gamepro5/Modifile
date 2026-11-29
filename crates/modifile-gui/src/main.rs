@@ -637,7 +637,7 @@ impl App {
                 .map(|k| k.trim().to_string())
                 .unwrap_or_default(),
             // Read the real setting rather than assuming off.
-            curseforge_direct: paths_probe.curseforge_direct_file().exists(),
+            curseforge_direct: paths_probe.curseforge_direct(),
             refresh_packs: false,
             loader_state: None,
             pending_install_loader: false,

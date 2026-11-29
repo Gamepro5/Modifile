@@ -525,6 +525,26 @@ machine, verifies each download against GitHub's published digest, and runs the
 trust ladder locally. A bundle from a stranger can waste your time; it cannot
 hand you a binary nobody else can see.
 
+**A newer pack updates the profile you already have.** Open a newer `.mfpack`
+(or drop it on the window) and, if a profile came from a pack of that name,
+Modifile asks whether to update it in place. The update shows every difference
+first; the pack's mods then follow the pack, mods you added stay, mods you took
+out stay out, and nothing unchanged is downloaded again. The same works from a
+profile's ⋯ menu → **Update from a pack file**, for `.mfpack`, `.mrpack` and
+CurseForge pack zips alike.
+
+**A mod that will not download can be a file instead.** Select it, and the
+inspector offers **Use a file instead…**: the file someone sent you takes the
+mod's place, keeping whether it was on and which side it runs on. It is managed
+like any other mod — it just does not update itself.
+
+**CurseForge mods carry their exact file.** A shared pack records each
+CurseForge mod's file id, so the receiver fetches that one file directly
+instead of searching the project by name. Files whose authors switched off
+third-party downloads (all of FTB's, for example) are fetched from CurseForge's
+CDN by default; Settings → Sources has the switch, and the receiver needs their
+own CurseForge key — the app links to where to get one.
+
 Importing never overwrites an existing profile — a second import of the same
 file becomes `raiding-2`. Pass `--latest` to take the newest release of each mod
 instead of the exporter's versions, and `--no-configs` when exporting to leave

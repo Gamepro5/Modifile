@@ -1,6 +1,10 @@
 <script lang="ts">
   import { api, type Settings } from "./api";
-  import { run, toast, openFolder, ui, checkAppUpdate, installAppUpdate, isBusy } from "./state.svelte";
+  import { run, toast, openFolder, openLink, ui, checkAppUpdate, installAppUpdate, isBusy } from "./state.svelte";
+
+  // A classic token, named for you, with no scopes ticked.
+  const GITHUB_TOKEN_URL = "https://github.com/settings/tokens/new?description=Modifile&scopes=";
+  const CURSEFORGE_KEY_URL = "https://console.curseforge.com/?#/api-keys";
   import Icon from "./Icon.svelte";
   import { zoom, setZoom, DEFAULT_ZOOM } from "./zoom.svelte";
 
@@ -47,6 +51,17 @@
       <div class="field">
         <div class="row"><b class="grow">GitHub token</b>{#if s.github_token}<span class="chip good">set</span>{/if}</div>
         <p class="small muted">Without one, GitHub allows 60 checks an hour. A token with no scopes is enough.</p>
+        <details class="howto" open={!s.github_token}>
+          <summary>How to get one</summary>
+          <ol class="small">
+            <li>Open GitHub's new-token page (you'll be asked to sign in). The name is filled in for you.</li>
+            <li>Pick an expiration — <b>No expiration</b> means you never have to do this again.</li>
+            <li><b>Leave every scope box unticked.</b> Modifile only reads public releases, and a token that can do
+              nothing else is safe to have lying around.</li>
+            <li>Press <b>Generate token</b> at the bottom, copy the <code>ghp_…</code> text, and paste it below.</li>
+          </ol>
+          <button class="small" onclick={() => openLink(GITHUB_TOKEN_URL)}><Icon name="external" size={16} />Open GitHub's token page</button>
+        </details>
         <div class="row">
           <input class="grow" type="password" bind:value={token} placeholder={s.github_token ? "•••••••• (saved)" : "ghp_…"} />
           <button onclick={() => set("github_token", token, "Token saved.")} disabled={!token}>Save</button>
@@ -56,6 +71,17 @@
       <div class="field">
         <div class="row"><b class="grow">CurseForge API key</b>{#if s.curseforge_key}<span class="chip good">set</span>{/if}</div>
         <p class="small muted">CurseForge issues keys to people, not to open-source apps, so Modifile cannot ship one. Needed for CurseForge mods and modpacks.</p>
+        <details class="howto" open={!s.curseforge_key}>
+          <summary>How to get one</summary>
+          <ol class="small">
+            <li>Open the CurseForge for Studios console and sign in (a Google account works).</li>
+            <li>Go to <b>API keys</b>. If the page asks you to apply for API access first, fill in the short form —
+              "personal use with Modifile" is enough. Approval can take a few days.</li>
+            <li>Copy the key shown there and paste it below. Keep it to yourself: CurseForge forbids sharing keys,
+              and a shared key can be revoked for everyone using it.</li>
+          </ol>
+          <button class="small" onclick={() => openLink(CURSEFORGE_KEY_URL)}><Icon name="external" size={16} />Open the CurseForge console</button>
+        </details>
         <div class="row">
           <input class="grow" type="password" bind:value={cfKey} placeholder={s.curseforge_key ? "•••••••• (saved)" : "your key"} />
           <button onclick={() => set("curseforge_key", cfKey, "Key saved.")} disabled={!cfKey}>Save</button>
@@ -63,7 +89,9 @@
         </div>
         <label class="check small">
           <input type="checkbox" checked={s.curseforge_direct} onchange={(e) => set("curseforge_direct", String((e.target as HTMLInputElement).checked), "Saved.")} />
-          Fetch files whose authors switched off third-party downloads, from CurseForge's CDN
+          <span>Fetch files whose authors switched off third-party downloads, from CurseForge's CDN
+            <span class="muted">— on by default. Some popular mods (all of FTB's, for one) need it. CurseForge's
+              API deliberately withholds these links, so if they object, the key is what they could revoke.</span></span>
         </label>
       </div>
     </section>
@@ -125,5 +153,9 @@
   .card { display: flex; flex-direction: column; gap: 18px; }
   .field { display: flex; flex-direction: column; gap: 8px; padding-top: 15px; border-top: 1px solid var(--line); }
   .check { display: flex; gap: 10px; align-items: flex-start; }
+  .howto { display: flex; flex-direction: column; gap: 8px; padding: 10px 14px; border-radius: 10px; background: var(--raised); }
+  .howto summary { cursor: pointer; font-weight: 600; }
+  .howto ol { margin: 8px 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; }
+  .howto button { align-self: flex-start; }
   .check input { margin-top: 4px; }
 </style>

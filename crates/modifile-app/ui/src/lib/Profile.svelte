@@ -20,7 +20,8 @@
     name,
     initialTab,
     downloadOnOpen = false,
-  }: { game: string; name: string; initialTab?: ProfileTab; downloadOnOpen?: boolean } = $props();
+    packFile,
+  }: { game: string; name: string; initialTab?: ProfileTab; downloadOnOpen?: boolean; packFile?: string } = $props();
 
   let view = $state<ProfileView | null>(null);
   let error = $state("");
@@ -28,7 +29,9 @@
   let tab = $state<ProfileTab>(initialTab ?? "mods");
   let lastSync = $state<SyncResult | null>(null);
   let packUpdate = $state<string | null>(null);
-  let modal: "" | "version" | "pack" | "rename" | "delete" | "updates" = $state("");
+  // Arriving with a newer .mfpack opens straight into the pack update.
+  // svelte-ignore state_referenced_locally
+  let modal: "" | "version" | "pack" | "rename" | "delete" | "updates" = $state(packFile ? "pack" : "");
   let renameTo = $state(name);
   let deleteWord = $state("");
   let menu = $state(false);
@@ -270,7 +273,7 @@
                 {#if view.icon}<button class="ghost" onclick={() => { menu = false; removeIcon(); }}>Remove picture</button>{/if}
                 <button class="ghost" onclick={exportPack}>Save as a modpack…</button>
                 <button class="ghost" onclick={() => { menu = false; modal = "pack"; }}>
-                  {view.origin ? "Update the modpack…" : "Update from a modpack file…"}
+                  {view.origin?.updatable ? "Update the modpack…" : "Update from a pack file (.mfpack, .mrpack)…"}
                 </button>
                 <hr />
                 <button class="ghost danger" onclick={() => { menu = false; deleteWord = ""; modal = "delete"; }}>Delete profile…</button>
@@ -327,7 +330,7 @@
   {:else if modal === "version"}
     <VersionChange {view} game={gameView} onclose={() => (modal = "")} ondone={() => { modal = ""; autoDownload(); }} />
   {:else if modal === "pack"}
-    <PackUpdateModal {view} available={packUpdate} onclose={() => (modal = "")} ondone={() => { modal = ""; packUpdate = null; loadSummaries(); autoDownload(); }} />
+    <PackUpdateModal {view} available={packUpdate} initialFile={packFile} onclose={() => (modal = "")} ondone={() => { modal = ""; packUpdate = null; loadSummaries(); autoDownload(); }} />
   {:else if modal === "rename"}
     <Modal title="Rename profile" onclose={() => (modal = "")} width={525}>
       <input bind:value={renameTo} onkeydown={(e) => e.key === "Enter" && rename()} />

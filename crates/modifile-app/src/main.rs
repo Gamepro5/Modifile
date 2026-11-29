@@ -947,13 +947,48 @@ async fn add_mod(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-async fn add_file(app: AppHandle, state: State<'_, App>, game: String, name: String, path: String) -> Res<String> {
+async fn add_file(
+    app: AppHandle,
+    state: State<'_, App>,
+    game: String,
+    name: String,
+    path: String,
+    replaces: Option<String>,
+) -> Res<String> {
     let engine = state.engine.read().await;
     let pack = pack_of(&engine, &game)?;
     let mut profile = load_profile(&state.paths, &game, &name)?;
+    let lock_path = state.paths.lock_file(&profile.id());
+    let mut lock = Lock::load(&lock_path).map_err(err)?;
+
+    // A file standing in for a mod that cannot be downloaded: the mod it
+    // replaces goes, keeping whether it was on and which side it runs on.
+    let mut carried: Option<(bool, Option<Vec<String>>)> = None;
+    if let Some(old) = replaces.as_deref() {
+        let old: ModId = old.parse().map_err(err)?;
+        if let Some(entry) = profile.find(&old) {
+            carried = Some((entry.enabled, entry.targets.clone()));
+        }
+        profile.mods.retain(|m| m.id != old);
+        lock.mods.retain(|l| l.id != old);
+    }
+
     let entry = engine
         .import_file(pack, &mut profile, Path::new(&path), None)
         .map_err(err)?;
+    if let (Some((enabled, targets)), Some(added)) =
+        (carried, profile.mods.iter_mut().find(|m| m.id == entry.id))
+    {
+        added.enabled = enabled;
+        added.targets = targets;
+    }
+    // Saved, with its lock entry written straight away: a file has nothing
+    // to resolve later. (This used to save neither, so the file vanished.)
+    save_profile(&state.paths, &profile)?;
+    lock.mods.retain(|l| l.id != entry.id);
+    lock.mods.push(entry.clone());
+    lock.save(&lock_path).map_err(err)?;
+
     apply_own(&app, &engine, &state.paths, &game, &name);
     Ok(entry.id.display())
 }
@@ -1726,7 +1761,13 @@ async fn pack_update_apply(app: AppHandle, state: State<'_, App>, game: String, 
     // Mods the pack dropped come out of an own folder straight away; the new
     // ones arrive with the download the window starts next.
     apply_own(&app, &engine, &state.paths, &game, &name);
-    say(&app, "good", format!("{name} is now on {to}."));
+    // A .mfpack carries no version label of its own.
+    let done = if to.is_empty() {
+        format!("{name} is updated to the new pack.")
+    } else {
+        format!("{name} is now on {to}.")
+    };
+    say(&app, "good", done);
     Ok(())
 }
 
@@ -1912,6 +1953,43 @@ async fn set_setting(state: State<'_, App>, key: String, value: String) -> Res<(
         other => return Err(format!("unknown setting `{other}`")),
     }
     .map_err(err)
+}
+
+#[derive(Serialize)]
+struct MfpackInfo {
+    game: String,
+    name: String,
+    mods: usize,
+    /// Profiles that look like earlier versions of this pack: made from a
+    /// pack of the same name, or simply called the same.
+    matches: Vec<String>,
+}
+
+/// What a `.mfpack` is, without importing it, and which existing profiles it
+/// could update instead of becoming a new one.
+#[tauri::command(rename_all = "snake_case")]
+async fn mfpack_info(state: State<'_, App>, path: String) -> Res<MfpackInfo> {
+    let engine = state.engine.read().await;
+    let bundle = engine.read_shared(Path::new(&path)).map_err(err)?;
+    let wanted = bundle.name.trim().to_lowercase();
+    let mut matches: Vec<String> = engine
+        .all_profiles()
+        .into_iter()
+        .filter(|id| id.game == bundle.game)
+        .filter_map(|id| Profile::load(&state.paths.profile_file(&id)).ok())
+        .filter(|p| {
+            p.name.trim().to_lowercase() == wanted
+                || p.origin.as_ref().is_some_and(|o| o.name.trim().to_lowercase() == wanted)
+        })
+        .map(|p| p.name)
+        .collect();
+    matches.sort();
+    Ok(MfpackInfo {
+        game: bundle.game.clone(),
+        name: bundle.name.clone(),
+        mods: bundle.mods.len(),
+        matches,
+    })
 }
 
 /// Change how this profile's game is started. `memory_mb: None` goes back to
@@ -2152,6 +2230,7 @@ fn main() {
             launch_info,
             set_launch_command,
             set_launch_options,
+            mfpack_info,
             app_update_check,
             app_update_install,
             relaunch,

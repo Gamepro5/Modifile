@@ -292,7 +292,10 @@ export const api = {
     call<string>("install_loader", { game, name, target }),
 
   addMod: (game: string, name: string, id: string) => call<AddOutcome>("add_mod", { game, name, id }),
-  addFile: (game: string, name: string, path: string) => call<string>("add_file", { game, name, path }),
+  /// Add a mod from a file; with `replaces`, it takes the place of that mod
+  /// (one that cannot be downloaded, say), keeping its on/off and side.
+  addFile: (game: string, name: string, path: string, replaces: string | null = null) =>
+    call<string>("add_file", { game, name, path, replaces }),
   removeMods: (game: string, name: string, ids: string[]) => call<string[]>("remove_mods", { game, name, ids }),
   setEnabled: (game: string, name: string, ids: string[], enabled: boolean) =>
     call<void>("set_enabled", { game, name, ids, enabled }),
@@ -356,6 +359,8 @@ export const api = {
     call<{ how: string | null; command: string | null; minecraft: boolean }>("launch_info", { game }),
   setLaunchCommand: (game: string, command: string | null) =>
     call<void>("set_launch_command", { game, command }),
+  mfpackInfo: (path: string) =>
+    call<{ game: string; name: string; mods: number; matches: string[] }>("mfpack_info", { path }),
   setLaunchOptions: (game: string, name: string, memory_mb: number | null, args: string | null) =>
     call<void>("set_launch_options", { game, name, memory_mb, args }),
   appUpdateCheck: () => call<AppUpdate | null>("app_update_check"),
