@@ -30,12 +30,12 @@ pub struct CurseForge {
     /// Fetch files whose author disabled third-party downloads, by addressing
     /// the CDN directly.
     ///
-    /// Off unless the user turns it on, and deliberately so. The bytes are the
-    /// same ones a browser would get and the user is entitled to them, but the
-    /// API withholds the URL on purpose, and the terms attached to the user's
-    /// own key cover this. The realistic cost of being caught is that key being
-    /// revoked — which also loses them search and version checks. That is their
-    /// call to make knowingly, not a default to inherit.
+    /// On by default (the project owner's call): a pack with a single FTB mod
+    /// in it is otherwise unusable, and the bytes are the same ones a browser
+    /// would get. The API withholds the URL on purpose, though, and the
+    /// realistic cost of Overwolf objecting is the user's own key being
+    /// revoked — which also loses them search and version checks — so
+    /// Settings says so beside the switch, and turning it off is one click.
     direct: bool,
 }
 

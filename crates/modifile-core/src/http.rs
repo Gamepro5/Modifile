@@ -237,7 +237,7 @@ impl Http {
             }
         }
         if !status.is_success() {
-            return Err(Error::other(format!("GET {url} returned {status}")));
+            return Err(status_error("GET", url, status));
         }
 
         let etag = header_string(resp.headers(), "etag");
@@ -297,7 +297,7 @@ impl Http {
             }
         }
         if !status.is_success() {
-            return Err(Error::other(format!("POST {url} returned {status}")));
+            return Err(status_error("POST", url, status));
         }
 
         let body = resp.text().await?;
@@ -324,7 +324,7 @@ impl Http {
             return Ok(None);
         }
         if !status.is_success() {
-            return Err(Error::other(format!("GET {url} returned {status}")));
+            return Err(status_error("GET", url, status));
         }
         if resp.content_length().is_some_and(|len| len > MAX) {
             return Err(Error::other(format!("{url} is larger than expected")));
@@ -348,7 +348,7 @@ impl Http {
             return Ok(None);
         }
         if !status.is_success() {
-            return Err(Error::other(format!("GET {url} returned {status}")));
+            return Err(status_error("GET", url, status));
         }
         let text = resp.text().await?;
         if text.len() > MAX {
@@ -360,6 +360,31 @@ impl Http {
     /// Stream a download to disk, hashing as it goes so we never hold a 200 MB
     /// modpack in memory and never hash the file a second time.
     pub async fn download_to(&self, url: &str, dest: &std::path::Path) -> Result<(u64, String)> {
+        let status = match self.download_from(url, dest).await? {
+            Ok(done) => return Ok(done),
+            Err(status) => status,
+        };
+        // CurseForge's two CDN hosts disagree now and then; a refusal from one
+        // gets one try at the other.
+        let refused = status == reqwest::StatusCode::FORBIDDEN
+            || status == reqwest::StatusCode::NOT_FOUND;
+        if refused {
+            if let Some(alt) = forgecdn_alternative(url) {
+                if let Ok(done) = self.download_from(&alt, dest).await? {
+                    return Ok(done);
+                }
+            }
+        }
+        Err(Error::other(format!("downloading {url} returned {status}")))
+    }
+
+    /// One download attempt. The inner `Err` is a non-success status, kept
+    /// apart from transport errors so the caller can decide to try elsewhere.
+    async fn download_from(
+        &self,
+        url: &str,
+        dest: &std::path::Path,
+    ) -> Result<std::result::Result<(u64, String), reqwest::StatusCode>> {
         use futures::StreamExt;
         use sha2::{Digest, Sha256};
         use tokio::io::AsyncWriteExt;
@@ -391,10 +416,7 @@ impl Http {
         let resp = self.send_with_backoff(req, url).await?;
         self.record_limits(resp.headers());
         if !resp.status().is_success() {
-            return Err(Error::other(format!(
-                "downloading {url} returned {}",
-                resp.status()
-            )));
+            return Ok(Err(resp.status()));
         }
 
         let mut file = tokio::fs::File::create(dest).await?;
@@ -408,7 +430,7 @@ impl Http {
             file.write_all(&chunk).await?;
         }
         file.flush().await?;
-        Ok((written, hex::encode(hasher.finalize())))
+        Ok(Ok((written, hex::encode(hasher.finalize()))))
     }
 }
 
@@ -417,6 +439,54 @@ impl Http {
 /// Host-matched rather than substring-matched, so that a URL merely *mentioning*
 /// github — `https://evil.test/?to=api.github.com` — is not treated as GitHub.
 fn is_github(url: &str) -> bool {
+    let host = host_of(url);
+    host == "github.com"
+        || host == "githubusercontent.com"
+        || host.ends_with(".github.com")
+        || host.ends_with(".githubusercontent.com")
+}
+
+/// Where CurseForge API keys come from. Said in every message about one.
+pub const CURSEFORGE_KEY_URL: &str = "https://console.curseforge.com/?#/api-keys";
+
+/// An HTTP failure in words someone can act on.
+///
+/// Most statuses are reported as they are. CurseForge answers 403 for a key
+/// it does not accept — mistyped, revoked, or never approved — and the raw
+/// "returned 403 Forbidden" read as though the mod itself were forbidden.
+fn status_error(method: &str, url: &str, status: reqwest::StatusCode) -> Error {
+    let host = host_of(url);
+    if host == "api.curseforge.com"
+        && (status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::UNAUTHORIZED)
+    {
+        return Error::other(format!(
+            "CurseForge refused the API key ({status}). It may be mistyped, revoked, or not \
+             yet approved. Get or check yours at {CURSEFORGE_KEY_URL} and paste it in \
+             Settings → Sources."
+        ));
+    }
+    Error::other(format!("{method} {url} returned {status}"))
+}
+
+/// The other host serving the same CurseForge CDN path, if `url` is on one.
+///
+/// CurseForge serves files from both `edge.forgecdn.net` and
+/// `mediafilez.forgecdn.net`, and they do not always agree: on 2026-11-29 a
+/// player got 403 from one for files the other served fine. A refusal from
+/// one is worth one try at the other before giving up.
+fn forgecdn_alternative(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let (host, path) = rest.split_once('/')?;
+    let other = match host.to_ascii_lowercase().as_str() {
+        "edge.forgecdn.net" => "mediafilez.forgecdn.net",
+        "mediafilez.forgecdn.net" => "edge.forgecdn.net",
+        _ => return None,
+    };
+    Some(format!("{scheme}://{other}/{path}"))
+}
+
+/// The lowercase host of a URL, without userinfo, port or trailing dot.
+fn host_of(url: &str) -> String {
     let rest = match url.split_once("://") {
         Some((_, rest)) => rest,
         None => url,
@@ -432,12 +502,7 @@ fn is_github(url: &str) -> bool {
         .unwrap_or(authority);
     // Strip any port.
     let host = host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host);
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-
-    host == "github.com"
-        || host == "githubusercontent.com"
-        || host.ends_with(".github.com")
-        || host.ends_with(".githubusercontent.com")
+    host.trim_end_matches('.').to_ascii_lowercase()
 }
 
 fn header_string(headers: &reqwest::header::HeaderMap, name: &str) -> Option<String> {
@@ -446,7 +511,29 @@ fn header_string(headers: &reqwest::header::HeaderMap, name: &str) -> Option<Str
 
 #[cfg(test)]
 mod tests {
-    use super::is_github;
+    use super::{forgecdn_alternative, is_github, status_error, CURSEFORGE_KEY_URL};
+
+    #[test]
+    fn curseforge_cdn_hosts_stand_in_for_each_other() {
+        assert_eq!(
+            forgecdn_alternative("https://edge.forgecdn.net/files/8078/537/a b.jar").as_deref(),
+            Some("https://mediafilez.forgecdn.net/files/8078/537/a b.jar")
+        );
+        assert_eq!(
+            forgecdn_alternative("https://mediafilez.forgecdn.net/files/1/2/x.jar").as_deref(),
+            Some("https://edge.forgecdn.net/files/1/2/x.jar")
+        );
+        assert_eq!(forgecdn_alternative("https://cdn.modrinth.com/data/x.jar"), None);
+        assert_eq!(forgecdn_alternative("https://evil.test/edge.forgecdn.net/x"), None);
+    }
+
+    #[test]
+    fn a_refused_curseforge_key_says_where_to_get_one() {
+        let e = status_error("GET", "https://api.curseforge.com/v1/mods/search?slug=x", reqwest::StatusCode::FORBIDDEN);
+        assert!(e.to_string().contains(CURSEFORGE_KEY_URL), "{e}");
+        let other = status_error("GET", "https://api.modrinth.com/v2/x", reqwest::StatusCode::FORBIDDEN);
+        assert!(other.to_string().contains("returned 403"), "{other}");
+    }
 
     #[test]
     fn recognises_githubs_own_hosts() {

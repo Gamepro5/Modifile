@@ -136,8 +136,16 @@ impl Paths {
     /// Marker file: the user has opted into fetching CurseForge files whose
     /// authors disabled third-party downloads. Its presence is the whole
     /// setting, so it is trivially inspectable and trivially undone.
-    pub fn curseforge_direct_file(&self) -> PathBuf {
-        self.home.join("curseforge-direct")
+    /// Written when the user turns direct CurseForge downloads *off*. They are
+    /// on by default; this records the explicit choice not to.
+    pub fn curseforge_direct_off_file(&self) -> PathBuf {
+        self.home.join("curseforge-direct-off")
+    }
+
+    /// Whether blocked CurseForge files are fetched from the CDN: on unless
+    /// the user turned it off.
+    pub fn curseforge_direct(&self) -> bool {
+        !self.curseforge_direct_off_file().exists()
     }
 
     /// Marker file: install mods that publish no source code at all. A setting,

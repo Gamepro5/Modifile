@@ -1,14 +1,37 @@
 <script lang="ts">
   import type { GameView, ProfileCard } from "./api";
   import { loaderName } from "./api";
-  import { go } from "./state.svelte";
+  import { api } from "./api";
+  import { go, run, toast, contextMenu, copyText } from "./state.svelte";
   import Thumb from "./Thumb.svelte";
   import Icon from "./Icon.svelte";
 
   let { profile, game, showGame = false }: { profile: ProfileCard; game: GameView; showGame?: boolean } = $props();
+
+  const open = (tab?: "mods" | "add" | "installs" | "configs") =>
+    go({ page: "profile", game: game.id, name: profile.name, tab });
+
+  async function play() {
+    const how = await run(`play-${game.id}/${profile.name}`, "Starting the game", () => api.play(game.id, profile.name));
+    if (how) toast("good", `Starting: ${how}`);
+  }
+
+  function menu(e: MouseEvent) {
+    contextMenu(e, [
+      { label: "Open", icon: "layers", run: () => open() },
+      { label: "Play", icon: "play", disabled: !game.instanced, run: play },
+      { label: "Check for updates", icon: "refresh", run: () => go({ page: "profile", game: game.id, name: profile.name, download: true }) },
+      null,
+      { label: "Add mods", icon: "plus", run: () => open("add") },
+      { label: "Installs and servers", icon: "folder", run: () => open("installs") },
+      { label: "Config files", icon: "sliders", run: () => open("configs") },
+      null,
+      { label: "Copy name", icon: "file", run: () => copyText(profile.name, "Name copied") },
+    ]);
+  }
 </script>
 
-<button class="tile" onclick={() => go({ page: "profile", game: game.id, name: profile.name })}>
+<button class="tile" onclick={() => open()} oncontextmenu={menu}>
   <Thumb src={profile.icon ?? (showGame ? (game.logo ?? game.icon) : null)} label={profile.name} size={50} radius={10}
     badge={!profile.icon && showGame ? game.badge : null} contain={!profile.icon && showGame && !!game.logo} />
   <div class="body">
