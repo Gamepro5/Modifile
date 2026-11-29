@@ -1,0 +1,108 @@
+name: CI
+
+# Every push to a branch and every pull request: build everything, run every
+# test, on both platforms. Releases are release.yml's job; this one exists so
+# a break shows up on the commit that caused it, not on release day.
+#
+# On Linux it also builds the AppImage the release ships and starts it under a
+# virtual display, so "the Linux app opens" is checked on every push.
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v5
+
+      # The egui window's X11/GL headers, plus what Tauri needs on Linux:
+      # WebKitGTK for the webview and GTK around it.
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config file xvfb \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev librsvg2-dev libxdo-dev libssl-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/modifile-app/ui/package-lock.json
+
+      # The app embeds ui/dist at compile time, so it has to exist before any
+      # cargo command touches modifile-app.
+      - name: Front end — install, type-check, build
+        working-directory: crates/modifile-app/ui
+        run: |
+          npm ci
+          npx svelte-check --tsconfig ./tsconfig.json --threshold error
+          npm run build
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc -V && cargo -V
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ci-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ci-${{ runner.os }}-
+
+      # --workspace includes modifile-app (outside default-members), so this
+      # compiles the Tauri app as well as testing everything.
+      - name: Test
+        run: cargo test --workspace --locked
+
+      # The Linux release is an AppImage (see release.yml). Build it and start
+      # it here too, so a bundle that would not open is caught on the commit
+      # that broke it rather than when a release is cut.
+      - name: Build and start the Linux AppImage
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -uo pipefail
+          ( cd crates/modifile-app && ./ui/node_modules/.bin/tauri build --ci --bundles appimage -- --locked ) || exit 1
+          app=$(ls target/release/bundle/appimage/*.AppImage | head -1)
+          cp "$app" modifile-gui && chmod +x modifile-gui
+          ls -l modifile-gui
+          ./modifile-gui --appimage-version || true
+          export HOME="$RUNNER_TEMP/smoke-home" && mkdir -p "$HOME"
+          xvfb-run -a timeout 25 ./modifile-gui > smoke.log 2>&1
+          code=$?
+          tail -40 smoke.log
+          if [ "$code" -ne 124 ]; then
+            echo "::error::The AppImage exited with code $code instead of staying open."
+            exit 1
+          fi
+          echo "The AppImage started and stayed up."

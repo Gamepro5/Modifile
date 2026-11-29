@@ -31,9 +31,31 @@ pub fn message(title: &str, text: &str, ask: bool) -> bool {
     ask && pressed == IDYES
 }
 
+/// Linux has no system message box, but desktops ship a dialog tool: zenity on
+/// GNOME and SteamOS, kdialog on KDE. Neither present, it goes to stderr.
 #[cfg(not(windows))]
-pub fn message(title: &str, text: &str, _ask: bool) -> bool {
+pub fn message(title: &str, text: &str, ask: bool) -> bool {
+    use std::process::Command;
     eprintln!("{title}\n\n{text}");
+    let zenity = Command::new("zenity")
+        .arg(if ask { "--question" } else { "--error" })
+        .arg(format!("--title={title}"))
+        .arg(format!("--text={text}"))
+        .arg("--no-markup")
+        .arg("--width=480")
+        .status();
+    if let Ok(status) = zenity {
+        return ask && status.success();
+    }
+    let kdialog = Command::new("kdialog")
+        .arg("--title")
+        .arg(title)
+        .arg(if ask { "--yesno" } else { "--error" })
+        .arg(text)
+        .status();
+    if let Ok(status) = kdialog {
+        return ask && status.success();
+    }
     false
 }
 
@@ -73,12 +95,20 @@ fn update_through_cli() {
     }
     #[cfg(not(windows))]
     {
-        if std::process::Command::new(&cli)
+        // Started from a desktop there is no terminal to watch, so the outcome
+        // gets a dialog of its own.
+        let updated = std::process::Command::new(&cli)
             .args(["selfupdate", "--yes"])
             .status()
-            .map(|s| !s.success())
-            .unwrap_or(true)
-        {
+            .is_ok_and(|s| s.success());
+        if updated {
+            message("Modifile", "Modifile is up to date. Start it again.", false);
+        } else {
+            message(
+                "Modifile",
+                "Modifile could not update itself. The download page will open instead.",
+                false,
+            );
             open_page(RELEASES);
         }
     }

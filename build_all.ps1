@@ -4,10 +4,15 @@
     Build release archives of both Modifile binaries for Windows and Linux.
 
 .DESCRIPTION
-    Windows is built natively with cargo. Linux is built by handing the job to
-    build_all.sh inside WSL, because the Linux build needs a C toolchain for
-    aws-lc-sys and X11/Wayland/GL headers for the GUI — none of which exist on
-    the Windows side, so there is no honest way to cross-compile it here.
+    Windows is built natively: the desktop app (Tauri; needs Node.js for its
+    front end) shipped as modifile-gui.exe, plus the CLI. Linux is built by
+    handing the job to build_all.sh inside WSL, because the Linux build needs a
+    C toolchain for aws-lc-sys and the GUI's system headers — none of which
+    exist on the Windows side, so there is no honest way to cross-compile it.
+
+    Both halves match .github\workflows\release.yml: the Tauri app as
+    modifile-gui — a plain exe on Windows, an AppImage on Linux (see
+    build_all.sh for why).
 
     The archives land in dist\ alongside a SHA256SUMS.txt, ready to attach to a
     GitHub Release. Pushing a v* tag does the same thing on GitHub's runners
@@ -49,6 +54,17 @@ $root = $PSScriptRoot
 if (-not $OutDir) { $OutDir = Join-Path $root 'dist' }
 
 function Say($text) { Write-Host "`n==> $text" -ForegroundColor Cyan }
+
+# Run a native tool and fail on its exit code, not on what it prints. Windows
+# PowerShell turns a native program's stderr into errors whenever output is
+# redirected (`.\build_all.ps1 *> build.log`), and with Stop that aborts on a
+# mere warning — cargo and Vite both report progress on stderr.
+function Invoke-Tool([string]$what, [scriptblock]$command) {
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & $command } finally { $ErrorActionPreference = $saved }
+    if ($LASTEXITCODE -ne 0) { throw "$what failed (exit $LASTEXITCODE)" }
+}
 function Warn($text) { Write-Host "warning: $text" -ForegroundColor Yellow }
 
 $cargoToml = Join-Path $root 'Cargo.toml'
@@ -70,11 +86,34 @@ if ($doWindows) {
     }
 
     if ($CliOnly) {
-        cargo build --release --locked -p modifile-cli
+        Invoke-Tool 'cargo build' { cargo build --release --locked -p modifile-cli }
     } else {
-        cargo build --release --locked
+        # The desktop app's web front end is compiled into the binary, so it
+        # is built first. npm ci only when the install is missing or stale.
+        if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
+            throw "npm not found on PATH. Install Node.js (https://nodejs.org), it builds the app's window."
+        }
+        $ui = Join-Path $root 'crates\modifile-app\ui'
+        Push-Location $ui
+        try {
+            $modules = Join-Path $ui 'node_modules'
+            $lock = Join-Path $ui 'package-lock.json'
+            if (-not (Test-Path $modules) -or (Get-Item $lock).LastWriteTime -gt (Get-Item $modules).LastWriteTime) {
+                Say "Installing the app's front-end packages"
+                Invoke-Tool 'npm ci' { npm ci }
+            }
+            Say "Building the app's front end"
+            Invoke-Tool 'npm run build' { npm run build }
+        } finally {
+            Pop-Location
+        }
+
+        Invoke-Tool 'cargo build' { cargo build --release --locked -p modifile-cli -p modifile-app }
+        # Shipped as modifile-gui.exe, exactly like the release workflow: the
+        # name existing installs and self-update already use.
+        $release = Join-Path $root 'target\release'
+        Copy-Item -Force (Join-Path $release 'modifile-app.exe') (Join-Path $release 'modifile-gui.exe')
     }
-    if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 
     $name = "modifile-v$version-x86_64-windows"
     $stage = Join-Path $OutDir $name
@@ -110,8 +149,7 @@ if ($doWindows) {
             $setup = Join-Path $OutDir "$name-setup.exe"
             Say "Building $name-setup.exe"
             # Quoted: bare, PowerShell splits -DVERSION=1.2.3 at the first dot.
-            & $makensis -V2 "-DVERSION=$version" "-DOUTFILE=$setup" (Join-Path $root 'installer\modifile.nsi')
-            if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
+            Invoke-Tool 'makensis' { & $makensis -V2 "-DVERSION=$version" "-DOUTFILE=$setup" (Join-Path $root 'installer\modifile.nsi') }
         } else {
             Warn "NSIS not found, so no installer this time. Install it with 'winget install NSIS.NSIS'."
         }
