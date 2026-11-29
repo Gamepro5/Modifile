@@ -41,6 +41,9 @@ pub struct Pack {
     /// Absent means it cannot, and Play is not offered for it.
     #[serde(default)]
     pub instance: Option<InstanceRules>,
+    /// Settings the game is started with that a profile can change.
+    #[serde(default)]
+    pub launch: LaunchRules,
     #[serde(default)]
     pub search: SearchRules,
     #[serde(default)]
@@ -97,6 +100,19 @@ pub struct GameMeta {
     /// A wide image for the game's own page.
     #[serde(default)]
     pub art: Option<String>,
+    /// The game's application id in Discord's game catalogue — the one it
+    /// uses to show what people are playing. Public and keyless, and the art
+    /// there is the publisher's and is kept current by them, so a pack names
+    /// the game instead of pinning an image URL that goes stale.
+    ///
+    /// A string, because these ids are larger than some readers handle well
+    /// as numbers.
+    #[serde(default)]
+    pub discord: Option<String>,
+    /// A few letters shown on the game's tile, for editions that share
+    /// artwork — Classic Era and progression Classic are one game to Discord.
+    #[serde(default)]
+    pub badge: Option<String>,
 }
 
 /// An install target: a client, a dedicated server, or a game flavor (WoW
@@ -145,6 +161,14 @@ pub struct Target {
     /// targets need nothing here: `[targets.steam]` is a better route.
     #[serde(default)]
     pub launch: Vec<String>,
+    /// Modifile can build this target from nothing, in a folder the profile
+    /// owns — a Minecraft dedicated server is a jar, a loader and a folder.
+    ///
+    /// Such a target is never searched for and never swapped: it exists for a
+    /// profile once that profile has been given a folder for it, and from
+    /// then on that folder is the server.
+    #[serde(default)]
+    pub standalone: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
@@ -267,6 +291,60 @@ pub struct RunningRules {
 /// Not every game can do this. WoW reads addons from `Interface/AddOns` and
 /// nowhere else, so its pack declares no `[instance]` and Modifile says so
 /// rather than pretending.
+/// What a profile may change about how the game is started.
+///
+/// Deliberately structured, never free text: a pack can say "this game takes
+/// a memory size, 4 GB is a sensible default", but it cannot supply arguments.
+/// Java arguments alone can run programs (`-XX:OnOutOfMemoryError`,
+/// `-javaagent`), and a pack must never be able to name something to execute.
+/// Free-form arguments are a setting only the user types.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct LaunchRules {
+    #[serde(default)]
+    pub memory: Option<MemoryRule>,
+}
+
+/// The game is given a memory allowance (the JVM's `-Xmx` for Minecraft).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct MemoryRule {
+    /// Used when nothing else says otherwise.
+    pub default_mb: u32,
+    /// Below this the game does not start reliably; never suggested lower.
+    #[serde(default)]
+    pub min_mb: u32,
+    /// Whether to raise the suggestion for heavily modded profiles. True for
+    /// games where every mod costs heap, which is Minecraft's case.
+    #[serde(default)]
+    pub scale_with_mods: bool,
+}
+
+impl MemoryRule {
+    /// A starting point for a profile with `mods` mods on a machine with
+    /// `system_mb` of RAM (0 when unknown).
+    ///
+    /// Rough on purpose: real needs depend on the mods, and the user can move
+    /// it. The tiers follow what large public packs recommend, and the result
+    /// never claims more than half the machine, which leaves room for the
+    /// OS, the launcher and the browser that is always open.
+    pub fn suggest(&self, mods: usize, system_mb: u64) -> u32 {
+        let mut mb = self.default_mb;
+        if self.scale_with_mods {
+            let tier = match mods {
+                0..=40 => 0,
+                41..=120 => 4096,
+                121..=250 => 6144,
+                _ => 8192,
+            };
+            mb = mb.max(tier);
+        }
+        if system_mb > 0 {
+            let half = ((system_mb / 2) / 512 * 512) as u32;
+            mb = mb.min(half.max(self.min_mb));
+        }
+        mb.max(self.min_mb)
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct InstanceRules {
     pub kind: InstanceKind,
@@ -284,6 +362,15 @@ pub struct InstanceRules {
     /// redirection switched on. Launched any other way, the game is vanilla.
     #[serde(default)]
     pub game_files: Vec<String>,
+    /// New profiles get a folder of their own for the client by default,
+    /// rather than being swapped into the game's folder.
+    ///
+    /// Right where the game can be pointed at that folder permanently — the
+    /// Minecraft launcher keeps a `gameDir` per launcher profile, so an own
+    /// folder works however the game is started. Wrong for a doorstop game,
+    /// where only a launch through Modifile is redirected.
+    #[serde(default)]
+    pub own_by_default: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -447,6 +534,13 @@ pub struct VersionRules {
     /// Whether a game version (`1.20.1`) is also required.
     #[serde(default)]
     pub needs_game_version: bool,
+    /// A version list Modifile knows how to fetch, so the version is chosen
+    /// from what exists rather than typed. `minecraft` is Mojang's manifest.
+    ///
+    /// A name rather than a URL: a pack is data from strangers, and the list
+    /// it names decides which server jar gets downloaded and run.
+    #[serde(default)]
+    pub catalog: Option<String>,
 }
 
 impl VersionRules {
@@ -602,6 +696,31 @@ impl CompiledPack {
     /// Can this game read its mods from a directory that is not its own?
     pub fn instancing(&self) -> Option<&InstanceRules> {
         self.pack.instance.as_ref()
+    }
+
+    /// Whether a target can be given a folder of its own at all.
+    ///
+    /// A standalone target is nothing *but* its own folder. A client can have
+    /// one when the game can be pointed at it permanently.
+    pub fn can_own(&self, target: &Target) -> bool {
+        target.standalone
+            || (target.kind == TargetKind::Client
+                && self
+                    .instancing()
+                    .is_some_and(|i| i.kind == InstanceKind::MinecraftLauncher))
+    }
+
+    /// How a target receives a profile's files when the profile says nothing.
+    ///
+    /// `None` means the target is not part of the profile until it is set up,
+    /// which is what a standalone target is before anyone has made one.
+    pub fn default_install(&self, target: &Target) -> Option<crate::profile::InstallMode> {
+        use crate::profile::InstallMode;
+        if target.standalone {
+            return None;
+        }
+        let own = self.can_own(target) && self.instancing().is_some_and(|i| i.own_by_default);
+        Some(if own { InstallMode::Own } else { InstallMode::Shared })
     }
 
     /// Does this destination have to go into the real game folder even when

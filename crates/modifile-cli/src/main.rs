@@ -78,6 +78,31 @@ enum Command {
         /// Allow prereleases.
         #[arg(long)]
         prerelease: bool,
+        /// Add only this mod, not the libraries it says it requires.
+        #[arg(long)]
+        no_deps: bool,
+    },
+    /// Which of a profile's mods have a build for another game version or
+    /// loader — and, with --apply, move the profile to it.
+    Compat {
+        profile: String,
+        #[arg(long)]
+        game_version: Option<String>,
+        #[arg(long)]
+        loader: Option<String>,
+        /// Switch the profile over. Mods with no build are disabled, not removed.
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Minecraft's version list and loader builds.
+    Mc {
+        #[command(subcommand)]
+        action: McAction,
+    },
+    /// Build and run a dedicated server for a profile, in a folder of its own.
+    Server {
+        #[command(subcommand)]
+        action: ServerAction,
     },
     /// Add a mod from a file you downloaded yourself.
     ///
@@ -197,6 +222,13 @@ enum Command {
         /// e.g. 1.20.1.
         #[arg(long)]
         game_version: Option<String>,
+        /// Where a target's files go: `own` (a folder of the profile's own,
+        /// always installed) or `shared` (swapped into the game's folder).
+        #[arg(long, value_name = "own|shared")]
+        install: Option<String>,
+        /// Which target --install applies to. Defaults to the client.
+        #[arg(long, requires = "install")]
+        target: Option<String>,
     },
     /// Write a profile to a file you can send to a friend.
     Export {
@@ -376,6 +408,57 @@ enum PackAction {
         #[arg(long)]
         game: Option<String>,
     },
+    /// Move a profile made from a modpack to the pack's newest version,
+    /// keeping the mods you added and the pack mods you removed.
+    Update {
+        profile: String,
+        /// Update from this file or link instead of where the pack came from.
+        #[arg(long)]
+        from: Option<String>,
+        /// Apply it. Without this, only show what would change.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum McAction {
+    /// Every Minecraft version, newest first.
+    Versions {
+        /// Include snapshots.
+        #[arg(long)]
+        snapshots: bool,
+    },
+    /// Every build of a loader for one game version.
+    Loaders { loader: String, game_version: String },
+}
+
+#[derive(Subcommand)]
+enum ServerAction {
+    /// Build the server: the server jar, the loader, start scripts, the mods.
+    /// Run it again after changing the profile's version or loader.
+    Setup {
+        profile: String,
+        /// The folder. Created if missing; worlds already there are kept.
+        #[arg(long)]
+        dir: PathBuf,
+        /// Memory for the start scripts, in megabytes.
+        #[arg(long)]
+        memory: Option<u32>,
+        /// You have read and accept the Minecraft EULA (https://aka.ms/MinecraftEULA).
+        #[arg(long)]
+        accept_eula: bool,
+        /// Use this Java rather than the one Modifile finds.
+        #[arg(long)]
+        java: Option<PathBuf>,
+    },
+    /// Start the server in a window of its own.
+    Start { profile: String },
+    /// Which Java the profile's game version needs, and which are installed.
+    Java { profile: String },
+    /// Take Modifile's files out of the server folder and stop managing it.
+    /// The folder and its world stay.
+    Forget { profile: String },
 }
 
 #[derive(Subcommand)]
@@ -477,7 +560,24 @@ fn run() -> Result<()> {
             targets,
             pin,
             prerelease,
-        } => cmd_add(&engine, &profile, &id, targets, pin, prerelease),
+            no_deps,
+        } => {
+            // Asking for an exact build, side or prerelease is asking for
+            // this mod as written; otherwise let it bring what it needs.
+            if no_deps || pin.is_some() || prerelease || !targets.is_empty() {
+                cmd_add(&engine, &profile, &id, targets, pin, prerelease)
+            } else {
+                runtime.block_on(cmd_add_smart(&engine, &profile, &id))
+            }
+        }
+        Command::Compat {
+            profile,
+            game_version,
+            loader,
+            apply,
+        } => runtime.block_on(cmd_compat(&engine, &profile, game_version, loader, apply)),
+        Command::Mc { action } => runtime.block_on(cmd_mc(&engine, action)),
+        Command::Server { action } => runtime.block_on(cmd_server(&engine, action)),
         Command::AddFile { profile, file, id } => {
             cmd_add_file(&engine, &profile, &file, id.as_deref())
         }
@@ -499,9 +599,35 @@ fn run() -> Result<()> {
             profile,
             loader,
             game_version,
+            install,
+            target,
         } => {
             let mut loaded = load_profile(&engine, &profile)?;
             let pack = engine.pack_for(&loaded)?;
+            if let Some(mode) = install {
+                let mode = match mode.as_str() {
+                    "own" => modifile_core::profile::InstallMode::Own,
+                    "shared" => modifile_core::profile::InstallMode::Shared,
+                    other => {
+                        return Err(modifile_core::Error::other(format!(
+                            "`{other}` is not an install mode — use `own` or `shared`"
+                        )))
+                    }
+                };
+                let target = target.unwrap_or_else(|| {
+                    pack.pack
+                        .targets
+                        .iter()
+                        .find(|t| t.kind == modifile_core::TargetKind::Client)
+                        .map(|t| t.id.clone())
+                        .unwrap_or_else(|| "client".to_string())
+                });
+                engine.set_install_mode(pack, &mut loaded, &target, mode, None, DeployOptions::default())?;
+                println!("`{profile}` {target}: {}", mode.label());
+                if loader.is_none() && game_version.is_none() {
+                    return Ok(());
+                }
+            }
             if let Some(loader) = &loader {
                 let allowed = &pack.pack.versions.loaders;
                 if !allowed.is_empty()
@@ -624,6 +750,9 @@ fn run() -> Result<()> {
                 &query.join(" "),
                 game.as_deref(),
             )),
+            PackAction::Update { profile, from, yes } => {
+                runtime.block_on(cmd_pack_update(&engine, &profile, from.as_deref(), yes))
+            }
         },
         Command::Play {
             profile,
@@ -1501,6 +1630,249 @@ fn cmd_add(
     Ok(())
 }
 
+/// Add a mod the way the app does: checked against the profile's game
+/// version and loader, with its required libraries, kept to its side.
+async fn cmd_add_smart(engine: &Engine, name: &str, id: &str) -> Result<()> {
+    let mut profile = load_profile(engine, name)?;
+    let pack = engine.pack_for(&profile)?;
+    let outcome = engine.add_mod(pack, &mut profile, id.parse()?, true).await?;
+    profile.save(&engine.paths.profile_file(&profile.id()))?;
+    for added in &outcome.added {
+        let why = match &added.required_by {
+            Some(by) => format!("  (required by {by})"),
+            None => String::new(),
+        };
+        let side = added
+            .side
+            .as_deref()
+            .map(|s| format!("  [{s} only]"))
+            .unwrap_or_default();
+        println!("  added {} {}{why}{side}", added.id, added.version);
+    }
+    for (id, why) in &outcome.missing {
+        println!("  MISSING {id}: {why}");
+    }
+    for (a, b) in &outcome.conflicts {
+        println!("  CONFLICT {a} says it cannot run with {b}");
+    }
+    println!("Run `modifile update {name}` to download.");
+    Ok(())
+}
+
+async fn cmd_compat(
+    engine: &Engine,
+    name: &str,
+    game_version: Option<String>,
+    loader: Option<String>,
+    apply: bool,
+) -> Result<()> {
+    let mut profile = load_profile(engine, name)?;
+    let pack = engine.pack_for(&profile)?;
+    let gv = game_version.or_else(|| profile.game_version.clone());
+    let loader = loader.or_else(|| profile.loader.clone());
+    let compat = engine
+        .check_compat(pack, &profile, gv.clone(), loader.clone())
+        .await;
+    let ok = compat.iter().filter(|c| c.ok).count();
+    for c in &compat {
+        match (&c.ok, &c.version) {
+            (true, Some(v)) => println!("  ok      {}  {} -> {v}", c.id, c.current.as_deref().unwrap_or("-")),
+            _ => println!("  NO      {}  {}", c.id, c.note),
+        }
+    }
+    println!(
+        "{ok} of {} mod(s) have a build for {} {}.",
+        compat.len(),
+        loader.as_deref().unwrap_or("vanilla"),
+        gv.as_deref().unwrap_or("?")
+    );
+    if apply {
+        let off = engine.retarget(&mut profile, gv, loader, &compat);
+        profile.save(&engine.paths.profile_file(&profile.id()))?;
+        println!(
+            "Switched. {} mod(s) disabled until they have a build. Run `modifile update {name}`.",
+            off.len()
+        );
+    }
+    Ok(())
+}
+
+async fn cmd_mc(engine: &Engine, action: McAction) -> Result<()> {
+    match action {
+        McAction::Versions { snapshots } => {
+            for v in engine.game_versions().await? {
+                if v.is_release() || (snapshots && v.kind == "snapshot") {
+                    println!("{:<20} {}", v.id, v.kind);
+                }
+            }
+        }
+        McAction::Loaders {
+            loader,
+            game_version,
+        } => {
+            let loader = modifile_core::minecraft::Loader::parse(Some(&loader))?;
+            let builds = modifile_core::minecraft::loader_builds(
+                engine.modrinth.http(),
+                loader,
+                &game_version,
+            )
+            .await?;
+            if builds.is_empty() {
+                println!("{} has no build for Minecraft {game_version}.", loader.name());
+            }
+            for b in builds {
+                println!("{:<24} {}", b.version, if b.stable { "stable" } else { "" });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn server_target(pack: &modifile_core::CompiledPack) -> Result<String> {
+    pack.pack
+        .targets
+        .iter()
+        .find(|t| t.standalone)
+        .map(|t| t.id.clone())
+        .ok_or_else(|| {
+            modifile_core::Error::other(format!(
+                "Modifile cannot build a {} server — its pack has no standalone server target",
+                pack.pack.game.name
+            ))
+        })
+}
+
+async fn cmd_server(engine: &Engine, action: ServerAction) -> Result<()> {
+    match action {
+        ServerAction::Setup {
+            profile,
+            dir,
+            memory,
+            accept_eula,
+            java,
+        } => {
+            let mut loaded = load_profile(engine, &profile)?;
+            let pack = engine.pack_for(&loaded)?;
+            let target = server_target(pack)?;
+            let report: modifile_core::engine::Reporter = std::sync::Arc::new(|event| {
+                if let modifile_core::Event::Pack { stage, detail } = event {
+                    println!("  {stage}: {detail}");
+                }
+            });
+            let dir = std::path::absolute(&dir).unwrap_or(dir);
+            let record = engine
+                .setup_server(
+                    pack,
+                    &mut loaded,
+                    &target,
+                    dir.clone(),
+                    modifile_core::install::ServerOptions {
+                        memory_mb: memory,
+                        accept_eula,
+                        java,
+                    },
+                    Some(report),
+                )
+                .await?;
+            println!(
+                "Server ready in {}: Minecraft {}{} on Java at {}.",
+                dir.display(),
+                record.game_version,
+                record
+                    .loader
+                    .as_deref()
+                    .map(|l| format!(" with {l} {}", record.loader_version.clone().unwrap_or_default()))
+                    .unwrap_or_default(),
+                record.java.display()
+            );
+            if !modifile_core::minecraft::eula_accepted(&dir) {
+                println!(
+                    "It will not start until you accept the EULA: re-run with --accept-eula, or edit \
+                     eula.txt in that folder."
+                );
+            }
+            println!("Start it with `modifile server start {profile}`, or start.bat / start.sh in the folder.");
+        }
+        ServerAction::Start { profile } => {
+            let loaded = load_profile(engine, &profile)?;
+            let pack = engine.pack_for(&loaded)?;
+            let site = engine
+                .site(pack, &loaded, &server_target(pack)?)
+                .ok_or_else(|| {
+                    modifile_core::Error::other(format!(
+                        "`{profile}` has no server yet — `modifile server setup {profile} --dir <folder>`"
+                    ))
+                })?;
+            let lock = Lock::load(&engine.paths.lock_file(&loaded.id()))?;
+            engine.deploy_own(pack, &loaded, &lock, &site, DeployOptions::default())?;
+            let dir = site.dir.expect("a server site has a folder");
+            modifile_core::minecraft::start_server(&dir)?;
+            println!("Started in its own window ({}).", dir.display());
+        }
+        ServerAction::Java { profile } => {
+            let loaded = load_profile(engine, &profile)?;
+            let pack = engine.pack_for(&loaded)?;
+            let target = server_target(pack).ok();
+            let choice = engine.java_for(pack, &loaded, target.as_deref()).await?;
+            println!(
+                "Minecraft {} wants Java {}.",
+                loaded.game_version.as_deref().unwrap_or("?"),
+                choice.wanted.map(|m| m.to_string()).unwrap_or_else(|| "?".into())
+            );
+            for j in &choice.found {
+                let mark = if choice.chosen.as_ref() == Some(j) { "*" } else { " " };
+                println!(" {mark} Java {:<3} {:<14} {}", j.major, j.version, j.path.display());
+            }
+            if choice.chosen.is_none() {
+                println!("{}", modifile_core::minecraft::java_advice(choice.wanted));
+            }
+        }
+        ServerAction::Forget { profile } => {
+            let mut loaded = load_profile(engine, &profile)?;
+            let pack = engine.pack_for(&loaded)?;
+            let target = server_target(pack)?;
+            engine.forget_site(pack, &mut loaded, &target, DeployOptions::default())?;
+            println!("Modifile's files are out of the server folder; the folder and its world are still there.");
+        }
+    }
+    Ok(())
+}
+
+async fn cmd_pack_update(engine: &Engine, name: &str, from: Option<&str>, yes: bool) -> Result<()> {
+    let mut profile = load_profile(engine, name)?;
+    let update = engine
+        .preview_pack_update(&profile, from.map(ModpackSource::parse), None)
+        .await?;
+    println!("{} -> {}", update.from_version, update.to_version);
+    for c in &update.added {
+        println!("  + {} {}", c.id, c.to.as_deref().unwrap_or(""));
+    }
+    for c in &update.changed {
+        println!(
+            "  ~ {} {} -> {}",
+            c.id,
+            c.from.as_deref().unwrap_or("?"),
+            c.to.as_deref().unwrap_or("?")
+        );
+    }
+    for c in &update.removed {
+        println!("  - {}", c.id);
+    }
+    if !update.yours.is_empty() {
+        println!("  {} mod(s) you added are kept.", update.yours.len());
+    }
+    if !update.kept_out.is_empty() {
+        println!("  {} pack mod(s) you removed stay removed.", update.kept_out.len());
+    }
+    if !yes {
+        println!("Nothing changed. Re-run with --yes to apply.");
+        return Ok(());
+    }
+    engine.apply_pack_update(&mut profile, update)?;
+    println!("Updated. Run `modifile update {name}` to download the changes.");
+    Ok(())
+}
+
 fn cmd_delete(engine: &Engine, name: &str, yes: bool) -> Result<()> {
     let profile = load_profile(engine, name)?;
     if !yes {
@@ -1968,7 +2340,27 @@ async fn cmd_sync(engine: &Engine, name: &str) -> Result<()> {
              `modifile trust --allow-no-source true`, then update again."
         );
     }
-    println!("Next: modifile activate {name}");
+
+    // Folders the profile owns — a Minecraft instance, a server — follow the
+    // lock straight away; that is what owning them means.
+    let lock = Lock::load(&lock_path)?;
+    let mut shared = false;
+    for site in engine.sites(pack, &profile) {
+        shared |= !site.is_own();
+    }
+    for (target, result) in engine.sync_own_sites(pack, &profile, &lock, DeployOptions::default()) {
+        match result {
+            Ok((_, report)) => println!(
+                "{}: own folder up to date ({} placed, {} removed)",
+                target.name, report.linked, report.removed
+            ),
+            Err(e) => eprintln!("{}: own folder not updated: {e}", target.name),
+        }
+    }
+    let _ = engine.refresh_launcher_profile(pack, &profile);
+    if shared {
+        println!("Next: modifile activate {name}");
+    }
     Ok(())
 }
 
@@ -1989,10 +2381,25 @@ fn cmd_deploy(
     }
 
     let mut deployed_any = false;
-    for (target, root) in engine.targets(pack, &profile) {
+    for site in engine.sites(pack, &profile) {
+        let target = site.target.clone();
         if only.map(|o| o != target.id).unwrap_or(false) {
             continue;
         }
+        // A folder of the profile's own is brought up to date in place; there
+        // is nothing to swap out of it.
+        if site.is_own() {
+            if dry_run {
+                println!("{}: own folder {}", target.name, site.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default());
+                continue;
+            }
+            let (_, report) = engine.deploy_own(pack, &profile, &lock, &site, options)?;
+            println!("{}: own folder up to date ({} placed)", target.name, report.linked);
+            let _ = engine.refresh_launcher_profile(pack, &profile);
+            deployed_any = true;
+            continue;
+        }
+        let root = site.dir.clone();
         let Some(root) = root else {
             eprintln!(
                 "skipping {}: no game directory (set one with `modifile root {name} {} <path>`)",

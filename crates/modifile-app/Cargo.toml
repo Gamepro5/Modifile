@@ -1,0 +1,38 @@
+[package]
+name = "modifile-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Modifile's desktop app: the core as a backend, the window as a web page."
+
+[[bin]]
+name = "modifile-app"
+path = "src/main.rs"
+
+[features]
+# Serve the built front end (ui/dist) from inside the binary. On by default so
+# a plain `cargo run` / `cargo build` opens the real app; without it Tauri
+# expects a Vite dev server on localhost:5173 and shows "refused to connect".
+# For live reloading while editing the UI:
+#   cargo tauri dev -- --no-default-features
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# The system webview, not a bundled Chromium: WebView2 on Windows, WebKitGTK
+# on Linux. That is the difference between a 12 MB app and a 150 MB one.
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
+modifile-core = { path = "../modifile-core" }
+
+# Native message boxes for when the webview cannot be used: a crash on start,
+# or WebView2 missing. Already in the dependency tree through Tauri.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }

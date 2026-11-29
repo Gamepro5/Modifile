@@ -79,6 +79,12 @@ impl Paths {
             .join(format!("{}.lock.json", id.name))
     }
 
+    /// A profile's own picture, if it has one. The bytes as given — PNG,
+    /// JPEG or WebP — sniffed when read rather than named by extension.
+    pub fn profile_icon(&self, id: &crate::profile::ProfileId) -> PathBuf {
+        self.profile_dir(&id.game).join(format!("{}.icon", id.name))
+    }
+
     /// Where an instanced profile keeps the tree the game is pointed at.
     pub fn instance_dir(&self, id: &crate::profile::ProfileId) -> PathBuf {
         self.profile_dir(&id.game)
@@ -89,6 +95,32 @@ impl Paths {
     /// profile to the same target replaces this file.
     pub fn manifest_file(&self, game: &str, target: &str) -> PathBuf {
         self.state.join(game).join(format!("{target}.manifest.json"))
+    }
+
+    /// Deployment manifest for a profile's own folder on one target.
+    ///
+    /// Keyed by profile rather than by game, because an own folder is never
+    /// shared: ten profiles can each have one, all installed at once.
+    pub fn own_manifest_file(&self, id: &crate::profile::ProfileId, target: &str) -> PathBuf {
+        self.state
+            .join(&id.game)
+            .join("own")
+            .join(crate::engine::sanitize_name(&id.name))
+            .join(format!("{target}.manifest.json"))
+    }
+
+    /// Where a profile's own folder goes when nobody chose one.
+    ///
+    /// A client keeps the instance directory Play always used, so worlds
+    /// played there before are still there. Anything else — a server — gets
+    /// a folder named after the target beside it.
+    pub fn default_own_dir(&self, id: &crate::profile::ProfileId, target: &str, client: bool) -> PathBuf {
+        if client {
+            self.instance_dir(id)
+        } else {
+            self.profile_dir(&id.game)
+                .join(format!("{}.{}", id.name, crate::engine::sanitize_name(target)))
+        }
     }
 
     /// Remembered game directories, shared by every profile.

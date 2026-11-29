@@ -1,0 +1,384 @@
+// Typed wrappers over the Rust commands in src/main.rs. Every call the window
+// makes goes through here, so a renamed command fails in one place.
+import { invoke } from "@tauri-apps/api/core";
+
+export interface TargetView {
+  id: string;
+  name: string;
+  kind: "client" | "server";
+  root: string | null;
+  remembered: boolean;
+  standalone: boolean;
+}
+
+export interface OriginView {
+  name: string;
+  version: string;
+  source: string;
+  updatable: boolean;
+  removed: number;
+}
+
+export interface ProfileCard {
+  name: string;
+  icon: string | null;
+  game: string;
+  game_version: string | null;
+  loader: string | null;
+  mods: number;
+  origin: OriginView | null;
+  installed: boolean;
+  has_server: boolean;
+  client_mode: "own" | "shared" | null;
+}
+
+export interface GameView {
+  id: string;
+  name: string;
+  description: string;
+  icon: string | null;
+  logo: string | null;
+  banner: string | null;
+  badge: string | null;
+  has_modpacks: boolean;
+  catalog: string | null;
+  loaders: string[];
+  needs_game_version: boolean;
+  can_own_client: boolean;
+  server_target: string | null;
+  instanced: boolean;
+  targets: TargetView[];
+  profiles: ProfileCard[];
+}
+
+export interface LoaderView {
+  name: string;
+  state: "installed" | "missing" | "wrong" | "other" | "manual";
+  installed: string | null;
+  wanted: string | null;
+  text: string;
+}
+
+export interface ServerView {
+  set_up: boolean;
+  game_version: string | null;
+  loader: string | null;
+  loader_version: string | null;
+  memory_mb: number;
+  java: string | null;
+  eula: boolean;
+  matches_profile: boolean;
+}
+
+export interface SiteView {
+  target_id: string;
+  target_name: string;
+  kind: "client" | "server";
+  mode: "own" | "shared";
+  can_own: boolean;
+  standalone: boolean;
+  dir: string | null;
+  game_root: string | null;
+  chosen: boolean;
+  files: number;
+  occupied_by: string | null;
+  loader: LoaderView | null;
+  server: ServerView | null;
+  running: string | null;
+  launcher_version: string | null;
+}
+
+export interface ModRow {
+  id: string;
+  source: string;
+  fallback_title: string;
+  version: string | null;
+  pinned: string | null;
+  upstream: string | null;
+  enabled: boolean;
+  side: "both" | "client" | "server";
+  from_pack: boolean;
+  dependency: boolean;
+  required_by: string[];
+  trust: string | null;
+  trust_level: string | null;
+  trust_note: string;
+  downloaded: boolean;
+  size: number;
+  manual: boolean;
+  prerelease: boolean;
+  web_url: string;
+}
+
+export interface ProfileView {
+  name: string;
+  icon: string | null;
+  game: string;
+  game_name: string;
+  game_version: string | null;
+  loader: string | null;
+  loader_version: string | null;
+  catalog: string | null;
+  loaders: string[];
+  needs_game_version: boolean;
+  origin: OriginView | null;
+  sites: SiteView[];
+  mods: ModRow[];
+  server_target: string | null;
+  can_play: boolean;
+  play_note: string;
+  orphans: string[];
+  missing: number;
+  memory: MemoryChoice | null;
+  launch_args: string | null;
+  launchable: boolean;
+}
+
+export interface MemoryChoice {
+  mb: number;
+  source: "yours" | "pack" | "suggested";
+  suggested_mb: number;
+  pack_mb: number | null;
+  min_mb: number;
+  system_mb: number;
+}
+
+export interface Summary {
+  keys: string[];
+  title: string;
+  icon_url: string | null;
+  summary: string;
+}
+
+export interface VersionItem { id: string; kind: string }
+export interface LoaderBuild { version: string; stable: boolean }
+
+export interface Compat {
+  id: string;
+  version: string | null;
+  current: string | null;
+  ok: boolean;
+  note: string;
+}
+
+export interface Added { id: string; version: string; required_by: string | null; side: string | null }
+export interface AddOutcome { added: Added[]; missing: [string, string][]; conflicts: [string, string][] }
+
+export interface VersionRow {
+  tag: string;
+  name: string;
+  published_at: string;
+  prerelease: boolean;
+  installable: boolean;
+  asset: string | null;
+  size: number;
+}
+
+export interface Outcome {
+  id: string;
+  from: string | null;
+  to: string | null;
+  kind: "new" | "updated" | "unchanged" | "held" | "manual" | "waiting" | "failed";
+  detail: string;
+}
+export interface SyncResult { outcomes: Outcome[]; loader_update: string | null }
+
+export interface UpdateRow {
+  id: string;
+  current: string | null;
+  latest: string;
+  published_at: string;
+  held: boolean;
+  prerelease: boolean;
+}
+
+export interface Java { path: string; major: number; version: string }
+export interface JavaChoice { wanted: number | null; chosen: Java | null; found: Java[] }
+
+export interface Hit {
+  id: string;
+  source: string;
+  title: string;
+  description: string;
+  popularity: string;
+  license: string | null;
+  source_url: string | null;
+  installable: boolean | null;
+  icon_url: string | null;
+  author: string | null;
+}
+
+export interface Details {
+  title: string;
+  summary: string;
+  body: string | null;
+  icon_url: string | null;
+  gallery: string[];
+  authors: string[];
+  downloads: number;
+  source_url: string | null;
+  web_url: string;
+  license: string | null;
+  is_pack: boolean;
+}
+
+export interface ImportResult { game: string; profile: string; notes: string[]; skipped: [string, string][]; mods: number }
+
+export interface PackChange { id: string; from: string | null; to: string | null }
+export interface PackUpdate {
+  from_version: string;
+  to_version: string;
+  added: PackChange[];
+  removed: PackChange[];
+  changed: PackChange[];
+  kept_out: string[];
+  yours: string[];
+  game_version: string | null;
+  loader: string | null;
+  loader_version: string | null;
+  legacy: boolean;
+}
+
+export interface ConfigFile { target: string; rel: string }
+
+export interface Settings {
+  github_token: boolean;
+  curseforge_key: boolean;
+  allow_no_source: boolean;
+  curseforge_direct: boolean;
+  store_bytes: string;
+  data_dir: string;
+  version: string;
+  update_checks: boolean;
+  auto_update: boolean;
+}
+
+export interface AppUpdate { version: string; published_at: string; size: number; web_url: string }
+
+const call = <T>(cmd: string, args: Record<string, unknown> = {}) => invoke<T>(cmd, args);
+
+export const api = {
+  listGames: () => call<GameView[]>("list_games"),
+  profileView: (game: string, name: string) => call<ProfileView>("profile_view", { game, name }),
+  profileSummaries: (game: string, name: string) =>
+    call<Record<string, Summary>>("profile_summaries", { game, name }),
+  createProfile: (a: {
+    game: string;
+    name: string;
+    game_version: string | null;
+    loader: string | null;
+    loader_version: string | null;
+    client_mode: string | null;
+  }) => call<string>("create_profile", a),
+  renameProfile: (game: string, name: string, to: string) => call<string>("rename_profile", { game, name, to }),
+  deleteProfile: (game: string, name: string) => call<void>("delete_profile", { game, name }),
+
+  gameVersions: (game: string) => call<VersionItem[]>("game_versions", { game }),
+  loaderBuilds: (game_version: string, loader: string) =>
+    call<LoaderBuild[]>("loader_builds", { game_version, loader }),
+  checkCompat: (game: string, name: string, game_version: string | null, loader: string | null) =>
+    call<Compat[]>("check_compat", { game, name, game_version, loader }),
+  applyVersions: (
+    game: string,
+    name: string,
+    game_version: string | null,
+    loader: string | null,
+    loader_version: string | null,
+    compat: Compat[],
+  ) => call<string[]>("apply_versions", { game, name, game_version, loader, loader_version, compat }),
+  setLoaderVersion: (game: string, name: string, version: string | null) =>
+    call<void>("set_loader_version", { game, name, version }),
+  installLoader: (game: string, name: string, target: string) =>
+    call<string>("install_loader", { game, name, target }),
+
+  addMod: (game: string, name: string, id: string) => call<AddOutcome>("add_mod", { game, name, id }),
+  addFile: (game: string, name: string, path: string) => call<string>("add_file", { game, name, path }),
+  removeMods: (game: string, name: string, ids: string[]) => call<string[]>("remove_mods", { game, name, ids }),
+  setEnabled: (game: string, name: string, ids: string[], enabled: boolean) =>
+    call<void>("set_enabled", { game, name, ids, enabled }),
+  setSide: (game: string, name: string, ids: string[], side: string) =>
+    call<void>("set_side", { game, name, ids, side }),
+  setPin: (game: string, name: string, id: string, pin: string | null) =>
+    call<void>("set_pin", { game, name, id, pin }),
+  modVersions: (game: string, name: string, id: string) =>
+    call<VersionRow[]>("mod_versions", { game, name, id }),
+  sync: (game: string, name: string, update: boolean) =>
+    call<SyncResult>("sync_profile", { game, name, update }),
+  checkUpdates: (game: string, name: string) => call<UpdateRow[]>("check_updates", { game, name }),
+  applyUpdates: (game: string, name: string, ids: string[], held: [string, string][]) =>
+    call<SyncResult>("apply_updates", { game, name, ids, held }),
+
+  activate: (game: string, name: string, force = false) => call<void>("activate", { game, name, force }),
+  deactivate: (game: string, name: string) => call<void>("deactivate", { game, name }),
+  setInstallMode: (game: string, name: string, target: string, mode: "own" | "shared") =>
+    call<void>("set_install_mode", { game, name, target, mode }),
+  play: (game: string, name: string) => call<string>("play", { game, name }),
+  javaInfo: (game: string, name: string) => call<JavaChoice>("java_info", { game, name }),
+  suggestServerDir: (name: string) => call<string>("suggest_server_dir", { name }),
+  setupServer: (a: {
+    game: string;
+    name: string;
+    dir: string;
+    memory_mb: number | null;
+    accept_eula: boolean;
+    java: string | null;
+  }) => call<void>("setup_server", a),
+  serverSettings: (game: string, name: string, memory_mb: number | null, accept_eula: boolean | null) =>
+    call<void>("server_settings", { game, name, memory_mb, accept_eula }),
+  startServer: (game: string, name: string) => call<void>("start_server", { game, name }),
+  forgetServer: (game: string, name: string) => call<void>("forget_server", { game, name }),
+  setGameFolder: (game: string, target: string, path: string | null) =>
+    call<void>("set_game_folder", { game, target, path }),
+
+  search: (game: string, query: string, packs: boolean, game_version: string | null, loader: string | null) =>
+    call<Hit[]>("search", { game, query, packs, game_version, loader }),
+  details: (game: string, id: string) => call<Details>("mod_details", { game, id }),
+  importModpack: (game: string | null, source: string) => call<ImportResult>("import_modpack", { game, source }),
+  importMfpack: (path: string, latest: boolean) => call<ImportResult>("import_mfpack", { path, latest }),
+  packUpdateCheck: (game: string, name: string) => call<string | null>("pack_update_check", { game, name }),
+  packUpdatePreview: (game: string, name: string, source: string | null) =>
+    call<PackUpdate>("pack_update_preview", { game, name, source }),
+  packUpdateApply: (game: string, name: string) => call<void>("pack_update_apply", { game, name }),
+  exportPack: (game: string, name: string, path: string, include_configs: boolean) =>
+    call<void>("export_pack", { game, name, path, include_configs }),
+
+  configFiles: (game: string, name: string) => call<ConfigFile[]>("config_files", { game, name }),
+  readConfig: (game: string, name: string, target: string, rel: string) =>
+    call<string>("read_config", { game, name, target, rel }),
+  writeConfig: (game: string, name: string, target: string, rel: string, text: string) =>
+    call<void>("write_config", { game, name, target, rel, text }),
+
+  settings: () => call<Settings>("settings"),
+  setSetting: (key: string, value: string) => call<void>("set_setting", { key, value }),
+  cleanDownloads: () => call<string>("clean_downloads"),
+  openFolder: (path: string) => call<void>("open_folder", { path }),
+  launchInfo: (game: string) =>
+    call<{ how: string | null; command: string | null; minecraft: boolean }>("launch_info", { game }),
+  setLaunchCommand: (game: string, command: string | null) =>
+    call<void>("set_launch_command", { game, command }),
+  setLaunchOptions: (game: string, name: string, memory_mb: number | null, args: string | null) =>
+    call<void>("set_launch_options", { game, name, memory_mb, args }),
+  appUpdateCheck: () => call<AppUpdate | null>("app_update_check"),
+  appUpdateInstall: () => call<string>("app_update_install"),
+  relaunch: () => call<void>("relaunch"),
+  setProfileIcon: (game: string, name: string, path: string | null) =>
+    call<void>("set_profile_icon", { game, name, path }),
+};
+
+export function bytes(n: number): string {
+  if (n >= 1 << 30) return `${(n / (1 << 30)).toFixed(1)} GB`;
+  if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`;
+  if (n >= 1 << 10) return `${(n / (1 << 10)).toFixed(0)} KB`;
+  return `${n} B`;
+}
+
+export function loaderName(id: string | null | undefined): string {
+  switch (id) {
+    case "fabric": return "Fabric";
+    case "quilt": return "Quilt";
+    case "forge": return "Forge";
+    case "neoforge": return "NeoForge";
+    case null: case undefined: case "": case "vanilla": return "Vanilla";
+    default: return id;
+  }
+}

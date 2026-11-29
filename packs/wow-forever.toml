@@ -9,6 +9,8 @@ alongside Retail and Classic. It is a separate game in Modifile, not a flavor of
 one, because its addons target their own API (interface 16xxx) and builds for
 Retail or Classic will not run on it."""
 maintainers = ["bundled"]
+# Art from Discord's game catalogue, kept current by Blizzard.
+discord = "1553234742529364018"
 
 # Addons are plain Lua read at load time — nothing holds the files open, and
 # /reload picks up changes. So unlike a BepInEx game, mods can be installed

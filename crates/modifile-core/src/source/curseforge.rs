@@ -152,6 +152,55 @@ pub struct WireFile {
     pub download_url: Option<String>,
     #[serde(default)]
     pub game_versions: Vec<String>,
+    #[serde(default)]
+    pub dependencies: Vec<WireDependency>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireDependency {
+    #[serde(default)]
+    pub mod_id: u64,
+    /// 1 embedded library, 2 optional, 3 required, 4 tool, 5 incompatible,
+    /// 6 include.
+    #[serde(default)]
+    pub relation_type: u8,
+}
+
+/// The loader names CurseForge files carry among their game versions.
+const CF_LOADERS: &[&str] = &["forge", "neoforge", "fabric", "quilt", "liteloader", "rift"];
+
+/// Split a CurseForge `gameVersions` list into game versions and loaders.
+///
+/// CurseForge puts everything in one list — `["1.20.1", "Forge", "Client"]` —
+/// so game versions are whatever is left once the loaders, the side tags and
+/// the Java tags are taken out.
+pub fn split_game_versions(entries: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut versions = Vec::new();
+    let mut loaders = Vec::new();
+    for entry in entries {
+        let lowered = entry.to_ascii_lowercase();
+        if CF_LOADERS.contains(&lowered.as_str()) {
+            loaders.push(lowered);
+        } else if lowered == "client" || lowered == "server" || lowered.starts_with("java ") {
+            continue;
+        } else if entry.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            versions.push(entry.clone());
+        }
+    }
+    (versions, loaders)
+}
+
+/// CurseForge's numeric `modLoaderType` for a loader name.
+fn mod_loader_type(loader: &str) -> Option<u8> {
+    match loader {
+        "forge" => Some(1),
+        "liteloader" => Some(3),
+        "fabric" => Some(4),
+        "quilt" => Some(5),
+        "neoforge" => Some(6),
+        _ => None,
+    }
 }
 
 /// Which sides of the game a CurseForge file says it runs on.
@@ -318,6 +367,28 @@ impl CurseForge {
             None if self.direct => cdn_url(f.id, &f.file_name),
             None => return None,
         };
+        let (game_versions, loaders) = split_game_versions(&f.game_versions);
+        let dependencies = f
+            .dependencies
+            .iter()
+            .filter_map(|d| {
+                let kind = match d.relation_type {
+                    1 | 6 => crate::source::DependencyKind::Embedded,
+                    2 | 4 => crate::source::DependencyKind::Optional,
+                    3 => crate::source::DependencyKind::Required,
+                    5 => crate::source::DependencyKind::Incompatible,
+                    _ => return None,
+                };
+                Some(crate::source::Dependency {
+                    id: Some(ModId::project(
+                        crate::source::SourceKind::CurseForge,
+                        d.mod_id.to_string(),
+                    )),
+                    version_id: None,
+                    kind,
+                })
+            })
+            .collect();
         Some(Release {
             tag: f.display_name.clone(),
             name: f.display_name,
@@ -331,6 +402,9 @@ impl CurseForge {
                 digest: None,
                 sha512: None,
             }],
+            game_versions,
+            loaders,
+            dependencies,
         })
     }
 
@@ -417,14 +491,46 @@ impl CurseForge {
             .next())
     }
 
+    /// A project's newest released file, as (file id, display name) — what a
+    /// modpack update checks against.
+    pub async fn newest_file(&self, project: u64) -> Result<Option<(u64, String)>> {
+        let url = self.url(&format!("/mods/{project}/files?pageSize=20"));
+        let wire: Envelope<Vec<WireFile>> = self
+            .http
+            .get_json_with(&url, &[("x-api-key", self.key.as_str())])
+            .await?
+            .unwrap_or(Envelope { data: Vec::new() });
+        let newest = wire
+            .data
+            .iter()
+            .filter(|f| f.release_type == 1)
+            .max_by(|a, b| a.file_date.cmp(&b.file_date))
+            .or_else(|| wire.data.iter().max_by(|a, b| a.file_date.cmp(&b.file_date)));
+        Ok(newest.map(|f| (f.id, f.display_name.clone())))
+    }
+
     pub async fn releases(
         &self,
         id: &ModId,
-        game_version: Option<&str>,
+        filter: &crate::source::modrinth::VersionFilter,
         game_id: Option<u32>,
     ) -> Result<Vec<Release>> {
         let project = self.numeric_id(id, game_id).await?;
-        let url = self.url(&format!("/mods/{project}/files?pageSize=50"));
+        let game_version = filter.game_version.as_deref();
+        let loader = filter.loader.as_deref().map(str::to_ascii_lowercase);
+
+        // Narrowed on the server. The listing is the newest fifty files across
+        // every game version, and a popular mod publishes fifty files for the
+        // current version alone — so a profile on an older version used to be
+        // told there was no build when there were dozens.
+        let mut query = String::from("pageSize=50");
+        if let Some(v) = game_version {
+            query.push_str(&format!("&gameVersion={}", crate::source::modrinth::urlencode(v)));
+        }
+        if let Some(code) = loader.as_deref().and_then(mod_loader_type) {
+            query.push_str(&format!("&modLoaderType={code}"));
+        }
+        let url = self.url(&format!("/mods/{project}/files?{query}"));
         let wire: Envelope<Vec<WireFile>> = self
             .http
             .get_json_with(&url, &[("x-api-key", self.key.as_str())])
@@ -439,6 +545,17 @@ impl CurseForge {
                 game_version
                     .map(|want| f.game_versions.iter().any(|v| v == want))
                     .unwrap_or(true)
+            })
+            // Checked here as well as asked for: a Fabric build of a mod is
+            // not a Forge build of it, and installing one into a Forge
+            // profile gives a game that will not start. A file naming no
+            // loader at all makes no claim and is let through.
+            .filter(|f| {
+                let Some(want) = loader.as_deref() else {
+                    return true;
+                };
+                let (_, loaders) = split_game_versions(&f.game_versions);
+                loaders.is_empty() || loaders.iter().any(|l| l == want)
             })
             .filter_map(|f| {
                 let release = self.to_release(f, &id.web_url());

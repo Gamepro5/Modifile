@@ -9,6 +9,8 @@ both are targets here and a single profile can cover them at once.
 Plugins ship as compiled .dll, so most Valheim mods read as `unverified binary`
 unless the author publishes build attestations."""
 maintainers = ["bundled"]
+# Steam's store art is used first (larger); Discord's catalogue is the fallback.
+discord = "1124358970618953818"
 
 # Valheim mods are BepInEx plugins, and without BepInEx the game never reads
 # BepInEx/plugins at all — mods install perfectly and do nothing. Installing it

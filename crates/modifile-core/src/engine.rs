@@ -580,7 +580,27 @@ impl Engine {
         previous: &Lock,
         report: Option<Reporter>,
     ) -> Result<(Lock, Vec<SyncIssue>)> {
-        self.sync_inner(pack, profile, previous, report, true).await
+        self.sync_inner(pack, profile, previous, report, true, &HashSet::new())
+            .await
+    }
+
+    /// Move only the named mods to their newest build; everything else stays
+    /// exactly as it is, as [`Engine::download`] leaves it.
+    ///
+    /// What "update these, not those" needs after a check has shown what is
+    /// available. A held mod named here is still held — the caller moves its
+    /// pin first if it means to take the newer one.
+    pub async fn update_selected(
+        &self,
+        pack: &CompiledPack,
+        profile: &Profile,
+        previous: &Lock,
+        ids: &[ModId],
+        report: Option<Reporter>,
+    ) -> Result<(Lock, Vec<SyncIssue>)> {
+        let refresh: HashSet<ModId> = ids.iter().cloned().collect();
+        self.sync_inner(pack, profile, previous, report, false, &refresh)
+            .await
     }
 
     /// Get the store to match the profile without moving anything to a newer
@@ -598,7 +618,8 @@ impl Engine {
         previous: &Lock,
         report: Option<Reporter>,
     ) -> Result<(Lock, Vec<SyncIssue>)> {
-        self.sync_inner(pack, profile, previous, report, false).await
+        self.sync_inner(pack, profile, previous, report, false, &HashSet::new())
+            .await
     }
 
     async fn sync_inner(
@@ -608,6 +629,8 @@ impl Engine {
         previous: &Lock,
         report: Option<Reporter>,
         update: bool,
+        // Mods to resolve afresh even when not updating everything.
+        refresh: &HashSet<ModId>,
     ) -> Result<(Lock, Vec<SyncIssue>)> {
         let report = report.unwrap_or_else(silent);
         let mut failures: Vec<SyncIssue> = Vec::new();
@@ -671,6 +694,7 @@ impl Engine {
         for entry in profile.mods.iter().filter(|m| m.enabled && !m.manual) {
             let settled = previous.get(&entry.id).filter(|locked| {
                 !update
+                    && !refresh.contains(&entry.id)
                     && self.store.contains(&locked.sha256)
                     && entry.pin.as_deref().is_none_or(|pin| pin == locked.version)
             });
@@ -796,7 +820,17 @@ impl Engine {
                 async move {
                     let id = res.id.clone();
                     match self.acquire(pack, res, previous_entry, &report).await {
-                        Ok(entry) => Ok(entry),
+                        Ok(entry) => {
+                            // Every mod ends in exactly one of Cached,
+                            // Installed or Failed — which is what lets a
+                            // window count its way to a progress bar.
+                            report(Event::Installed {
+                                id: entry.id.clone(),
+                                version: entry.version.clone(),
+                                trust: entry.trust.clone(),
+                            });
+                            Ok(entry)
+                        }
                         Err(e) => {
                             report(Event::Failed {
                                 id: id.clone(),
@@ -866,7 +900,7 @@ impl Engine {
     /// which one it wants — a modpack naming a CurseForge `fileID`. Without it
     /// the source's ordinary listing is returned, which for CurseForge is only
     /// the newest fifty files.
-    async fn fetch(
+    pub(crate) async fn fetch(
         &self,
         id: &ModId,
         filter: &crate::source::modrinth::VersionFilter,
@@ -930,7 +964,7 @@ impl Engine {
                     ));
                 }
                 Ok((
-                    cf.releases(id, filter.game_version.as_deref(), cf_game).await?,
+                    cf.releases(id, filter, cf_game).await?,
                     cf.project(id, cf_game).await.unwrap_or(None),
                 ))
             }
@@ -958,8 +992,9 @@ impl Engine {
         // Computed here, from the *filtered* list, and kept — so that widening
         // the search below to honour a pin cannot turn "3.1.4 is out" into a
         // suggestion to install a build for a different game version.
-        let newest_usable =
-            Self::newest_usable(pack, &releases, allow_prerelease, targets).map(str::to_string);
+        let newest_usable = Self::newest_usable(pack, &releases, allow_prerelease, targets)
+            .and_then(|tag| releases.iter().find(|r| r.tag == tag))
+            .map(|r| (r.tag.clone(), r.published_at.clone()));
 
         // A pin is a statement that this exact version is wanted. The version
         // filter is there to choose among *unpinned* candidates, and must not
@@ -1025,9 +1060,16 @@ impl Engine {
                         release: release.clone(),
                         asset: release.assets[idx].clone(),
                         repo: repo.clone(),
+                        // Only something that came out *after* this build.
+                        // A pin on a beta is otherwise "overtaken" by the
+                        // last stable release, however much older it is.
                         newer: newest_usable
-                            .clone()
-                            .filter(|tag| tag.as_str() != release.tag.as_str()),
+                            .as_ref()
+                            .filter(|(tag, at)| {
+                                tag.as_str() != release.tag.as_str()
+                                    && is_later(at, &release.published_at)
+                            })
+                            .map(|(tag, _)| tag.clone()),
                     });
                 }
             }
@@ -1049,7 +1091,7 @@ impl Engine {
 
     /// The tag an unpinned entry would resolve to, or `None` if nothing in the
     /// list carries an asset this pack can use.
-    fn newest_usable<'a>(
+    pub(crate) fn newest_usable<'a>(
         pack: &CompiledPack,
         releases: &'a [Release],
         allow_prerelease: bool,
@@ -1966,7 +2008,9 @@ impl Engine {
         description: String,
         path: &std::path::Path,
     ) -> Result<crate::share::Bundle> {
-        let bundle = self.export_profile(pack, profile, include_configs, description)?;
+        let mut bundle = self.export_profile(pack, profile, include_configs, description)?;
+        // The profile's picture travels with it.
+        bundle.icon = crate::icon::read(&self.paths, &profile.id()).map(|(bytes, _)| bytes);
         crate::mfpack::write(path, &bundle)?;
         Ok(bundle)
     }
@@ -2022,6 +2066,10 @@ impl Engine {
         let profile = bundle.to_profile(&chosen, pin_versions);
         profile.save(&self.paths.profile_file(&id))?;
         bundle.write_configs(&self.paths.profiles, &id)?;
+        if let Some(icon) = &bundle.icon {
+            // A pack whose picture is not a valid image still opens, without it.
+            let _ = crate::icon::set(&self.paths, &id, icon);
+        }
         Ok(chosen)
     }
 
@@ -2154,6 +2202,24 @@ impl Engine {
         if old_instance.exists() {
             std::fs::rename(&old_instance, self.paths.instance_dir(&to)).ok();
         }
+        let old_icon = self.paths.profile_icon(from);
+        if old_icon.exists() {
+            std::fs::rename(&old_icon, self.paths.profile_icon(&to)).ok();
+        }
+        self.rename_own(from, &to);
+        // The launcher entry is keyed by name; move it, carrying its folder.
+        if let Some(pack) = self.pack(&from.game) {
+            if let Some(site) = self
+                .sites(pack, &profile)
+                .into_iter()
+                .find(|s| s.is_own() && s.target.kind == crate::pack::TargetKind::Client)
+            {
+                if let Some(mc) = site.game_root.as_deref() {
+                    let _ = crate::minecraft::remove_launcher_profile(mc, &from.name);
+                    let _ = self.refresh_launcher_profile(pack, &profile);
+                }
+            }
+        }
 
         // And any deployment that says it belongs to the old name, so the
         // "active" marker survives the rename.
@@ -2258,8 +2324,33 @@ impl Engine {
             )));
         }
 
+        // Our files come out of every own folder. A folder the user chose — a
+        // server somewhere — stays, with its world; a default one goes below.
+        if let Some(pack) = self.pack(&profile.game) {
+            for site in self.sites(pack, &profile) {
+                if !site.is_own() {
+                    continue;
+                }
+                self.undeploy_own(pack, id, &site.target, DeployOptions::default())?;
+                if site.target.kind == crate::pack::TargetKind::Client {
+                    if let Some(mc) = site.game_root.as_deref() {
+                        let _ = crate::minecraft::remove_launcher_profile(mc, &id.name);
+                    }
+                }
+                if !site.chosen {
+                    if let Some(dir) = &site.dir {
+                        std::fs::remove_dir_all(dir).ok();
+                    }
+                }
+            }
+        }
+        if let Some(parent) = self.paths.own_manifest_file(id, "x").parent() {
+            std::fs::remove_dir_all(parent).ok();
+        }
+
         std::fs::remove_file(&file).ctx(format!("deleting {}", file.display()))?;
         std::fs::remove_file(self.paths.lock_file(id)).ok();
+        crate::icon::clear(&self.paths, id);
         std::fs::remove_dir_all(
             self.paths
                 .profile_dir(&id.game)
@@ -2478,7 +2569,13 @@ impl Engine {
         root: &Path,
     ) -> Option<crate::launch::LaunchMethod> {
         let settings = self.launch_settings();
-        crate::launch::resolve(target, root, settings.get(pack.id()))
+        crate::launch::resolve(target, root, settings.get(pack.id())).or_else(|| {
+            // Minecraft's launcher lives outside the game folder, so no pack
+            // could ever point at it. Modifile knows where it installs.
+            (Self::is_minecraft(pack) && target.kind == crate::pack::TargetKind::Client)
+                .then(crate::minecraft::find_launcher)
+                .flatten()
+        })
     }
 
     /// Start the game with this profile's instance.
@@ -2506,6 +2603,30 @@ impl Engine {
             )));
         };
 
+        // A profile with a folder of its own on the client is the easy case:
+        // the folder is installed already, and the launcher entry points at it
+        // with the right loader selected.
+        if let Some(site) = self
+            .site(pack, profile, &target.id)
+            .filter(|s| s.is_own() && rules.kind == crate::pack::InstanceKind::MinecraftLauncher)
+        {
+            let lock = Lock::load(&self.paths.lock_file(&profile.id()))?;
+            self.deploy_own(pack, profile, &lock, &site, DeployOptions::default())?;
+            if self.refresh_launcher_profile(pack, profile)?.is_none() {
+                return Err(Error::other(format!(
+                    "{} is not installed for Minecraft {} yet, so the launcher would start the \
+                     wrong game. Install the loader first.",
+                    profile.loader.as_deref().unwrap_or("The loader"),
+                    profile.game_version.as_deref().unwrap_or("?")
+                )));
+            }
+            let method = self
+                .launch_method(pack, target, root)
+                .ok_or_else(|| crate::launch::no_method(pack.id(), &target.name))?;
+            crate::launch::spawn(&method, root, &crate::launch::LaunchArgs::default())?;
+            return Ok(method);
+        }
+
         let manifest = self.manifest(pack.id(), &target.id)?;
         let deployed = manifest
             .as_ref()
@@ -2523,7 +2644,7 @@ impl Engine {
             .instance_for(pack, profile)
             .ok_or_else(|| Error::other("this profile has no instance directory"))?;
 
-        let args = match rules.kind {
+        let mut args = match rules.kind {
             crate::pack::InstanceKind::Doorstop => {
                 let target_assembly = instance.join(
                     rules
@@ -2544,10 +2665,27 @@ impl Engine {
             // Minecraft's launcher owns the process; Modifile writes a profile
             // pointing at the instance and opens the launcher.
             crate::pack::InstanceKind::MinecraftLauncher => {
-                crate::loader::write_game_dir_profile(root, &profile.name, &instance)?;
+                // Select the loader, not `latest-release`, which is what this
+                // used to leave and why a Fabric profile launched vanilla.
+                let version = self
+                    .client_version_id(pack, profile)
+                    .unwrap_or_else(|| "latest-release".to_string());
+                let java = self.java_args(pack, profile);
+                crate::minecraft::write_launcher_profile(
+                    root,
+                    &profile.name,
+                    Some(&instance),
+                    &version,
+                    java.as_deref(),
+                )?;
                 crate::launch::LaunchArgs::default()
             }
         };
+        // The user's own arguments go to the game. Minecraft's went into the
+        // launcher entry above, as Java arguments, which is where they belong.
+        if rules.kind != crate::pack::InstanceKind::MinecraftLauncher {
+            args.0.extend(profile.launch.arg_list());
+        }
 
         let method = self
             .launch_method(pack, target, root)
@@ -2688,7 +2826,7 @@ impl Engine {
                     project.to_string(),
                 );
                 let asset = cf
-                    .releases(&id, None, None)
+                    .releases(&id, &crate::source::modrinth::VersionFilter::default(), None)
                     .await?
                     .into_iter()
                     .find_map(|r| r.assets.into_iter().next())
@@ -3024,8 +3162,29 @@ impl Engine {
         game: Option<&str>,
         report: Option<Reporter>,
     ) -> Result<ModpackReport> {
+        let (profile, lock, out) = self
+            .build_from_modpack(&source, name, game, report, false)
+            .await?;
+        let id = profile.id();
+        profile.save(&self.paths.profile_file(&id))?;
+        lock.save(&self.paths.lock_file(&id))?;
+        Ok(out)
+    }
+
+    /// Read a modpack into a profile and lock, without writing either.
+    ///
+    /// `exact_name` keeps the name as given rather than finding a free one,
+    /// which is what a pack update wants: the same profile, newer contents.
+    pub(crate) async fn build_from_modpack(
+        &self,
+        source: &ModpackSource,
+        name: Option<&str>,
+        game: Option<&str>,
+        report: Option<Reporter>,
+        exact_name: bool,
+    ) -> Result<(Profile, Lock, ModpackReport)> {
         let report = report.unwrap_or_else(silent);
-        let (plan, staged, stored) = self.read_modpack(&source, game, &report).await?;
+        let (plan, staged, stored) = self.read_modpack(source, game, &report).await?;
         let (archive_sha, archive_size, archive_name) =
             (staged.sha256.clone(), staged.size, staged.name.clone());
 
@@ -3059,12 +3218,25 @@ impl Engine {
 
         // --- the profile it becomes -------------------------------------
         let wanted = name.filter(|n| !n.trim().is_empty()).unwrap_or(&plan.name);
-        let chosen = self.free_name(pack.id(), wanted);
-        let profile_id = crate::profile::ProfileId::new(pack.id(), &chosen);
+        let chosen = if exact_name {
+            wanted.to_string()
+        } else {
+            self.free_name(pack.id(), wanted)
+        };
 
         let mut profile = Profile::new(&chosen, pack.id());
         profile.game_version = plan.game_version.clone();
         profile.loader = plan.loader.clone();
+        // Held, like the mods are: the pack was tested on this build, and two
+        // players on different loader builds is the mismatch a pack prevents.
+        profile.loader_version = plan.loader_version.clone();
+        profile.origin = Some(crate::profile::PackOrigin {
+            source: self.origin_source(source).await,
+            name: plan.name.clone(),
+            version: plan.version.clone(),
+            version_id: origin_version_id(source, &plan),
+            removed: Vec::new(),
+        });
 
         // A loader this game pack has never heard of would fail much later,
         // during a sync, with an error about the profile rather than the pack.
@@ -3084,13 +3256,6 @@ impl Engine {
                     pack.pack.versions.loaders.join(", ")
                 ));
             }
-        }
-        if let Some(v) = &plan.loader_version {
-            out.notes.push(format!(
-                "the pack was built against {} {v}. Modifile installs the newest stable \
-                 build of that loader rather than pinning this one.",
-                plan.loader.clone().unwrap_or_else(|| "the loader".into())
-            ));
         }
 
         let side_ids = |kind: crate::pack::TargetKind| -> Vec<String> {
@@ -3384,12 +3549,38 @@ impl Engine {
             profile.add(mod_entry);
         }
 
-        profile.save(&self.paths.profile_file(&profile_id))?;
-        lock.save(&self.paths.lock_file(&profile_id))?;
+        // Everything so far is the pack's choice, not the user's.
+        for entry in &mut profile.mods {
+            entry.from_pack = true;
+        }
 
         out.profile = chosen;
         out.game = pack.id().to_string();
-        Ok(out)
+        Ok((profile, lock, out))
+    }
+
+    /// How to fetch a pack again later, from how it was fetched now.
+    async fn origin_source(&self, source: &ModpackSource) -> String {
+        match source {
+            ModpackSource::ModrinthProject(slug) => format!("modrinth:{slug}"),
+            ModpackSource::ModrinthVersion(version) => self
+                .modrinth
+                .project_of_version(version)
+                .await
+                .ok()
+                .flatten()
+                .map(|p| format!("modrinth:{p}"))
+                .unwrap_or_default(),
+            ModpackSource::CurseForgeFile { project, .. } | ModpackSource::CurseForgeProject(project) => {
+                format!("curseforge:{project}")
+            }
+            ModpackSource::ThunderstorePackage { namespace, name, .. } => {
+                format!("thunderstore:{namespace}/{name}")
+            }
+            // A file or a bare link says nothing about where newer versions
+            // are published. It can still be updated from another file.
+            ModpackSource::Path(_) | ModpackSource::Url(_) => String::new(),
+        }
     }
 
     /// The loader situation for every target this profile covers.
@@ -3430,6 +3621,59 @@ impl Engine {
             None if pack.pack.loaders.len() == 1 => pack.pack.loaders[0].clone(),
             None => return None,
         };
+        // Minecraft: read what is actually there — a server folder's record,
+        // or the client builds under `.minecraft/versions` — for every loader,
+        // Forge included now that Modifile can install it.
+        if Self::is_minecraft(pack) {
+            use crate::loader::LoaderState;
+            let game = profile.game_version.as_deref();
+            if let Some(record) = crate::minecraft::ServerRecord::load(root) {
+                let wanted_loader = profile.loader.as_deref();
+                let state = if record.game_version.as_str() != game.unwrap_or_default() {
+                    LoaderState::WrongVersion {
+                        version: format!(
+                            "{} for {}",
+                            record.loader_version.clone().unwrap_or_default(),
+                            record.game_version
+                        ),
+                    }
+                } else if record.loader.as_deref() != wanted_loader {
+                    LoaderState::NotInstalled
+                } else {
+                    match (&record.loader_version, &profile.loader_version) {
+                        (Some(have), Some(want)) if have != want => LoaderState::OtherVersion {
+                            installed: have.clone(),
+                            wanted: want.clone(),
+                        },
+                        (have, _) => LoaderState::Installed {
+                            version: have.clone().unwrap_or_default(),
+                        },
+                    }
+                };
+                return Some((def, state));
+            }
+            let loader = Self::mc_loader(profile).ok()?;
+            let Some(game) = game else {
+                return Some((def, LoaderState::NotInstalled));
+            };
+            let installed = crate::minecraft::installed_client_builds(root, loader, game);
+            let state = match (installed.first(), profile.loader_version.as_deref()) {
+                (None, _) => LoaderState::NotInstalled,
+                (Some(_), Some(held)) if installed.iter().any(|b| b == held) => {
+                    LoaderState::Installed {
+                        version: held.to_string(),
+                    }
+                }
+                (Some(newest), Some(held)) => LoaderState::OtherVersion {
+                    installed: newest.clone(),
+                    wanted: held.to_string(),
+                },
+                (Some(newest), None) => LoaderState::Installed {
+                    version: newest.clone(),
+                },
+            };
+            return Some((def, state));
+        }
         let state = crate::loader::detect(
             def.kind,
             &def.prefix,
@@ -3552,6 +3796,22 @@ impl Engine {
         profile: &Profile,
     ) -> Result<Vec<VersionOption>> {
         let def = self.loader_def(pack, profile)?;
+        if Self::is_minecraft(pack) {
+            let game = profile.game_version.clone().unwrap_or_default();
+            return Ok(self
+                .mc_loader_builds(profile)
+                .await?
+                .into_iter()
+                .map(|b| VersionOption {
+                    asset: Some(format!("{} {} for {game}", def.name, b.version)),
+                    tag: b.version.clone(),
+                    name: b.version,
+                    published_at: String::new(),
+                    prerelease: !b.stable,
+                    size: 0,
+                })
+                .collect());
+        }
         match def.kind {
             crate::pack::LoaderKind::FabricMeta => {
                 let game_version = profile.game_version.as_deref().ok_or_else(|| {
@@ -3670,6 +3930,42 @@ impl Engine {
     ) -> Result<String> {
         let def = self.loader_def(pack, profile)?;
         let pin = profile.loader_version.as_deref();
+
+        // Minecraft: a server folder is rebuilt by its own setup, which knows
+        // its memory and EULA; anything else is the client.
+        if Self::is_minecraft(pack) {
+            if let Some(record) = crate::minecraft::ServerRecord::load(root) {
+                let mut profile = profile.clone();
+                let target = profile
+                    .installs
+                    .iter()
+                    .find(|(_, i)| i.dir.as_deref() == Some(root))
+                    .map(|(t, _)| t.clone())
+                    .unwrap_or_else(|| "server".to_string());
+                let accept = crate::minecraft::eula_accepted(root);
+                let done = self
+                    .setup_server(
+                        pack,
+                        &mut profile,
+                        &target,
+                        root.to_path_buf(),
+                        crate::install::ServerOptions {
+                            memory_mb: Some(record.memory_mb),
+                            accept_eula: accept,
+                            java: None,
+                        },
+                        None,
+                    )
+                    .await?;
+                return Ok(format!(
+                    "{} {} for the server",
+                    def.name,
+                    done.loader_version.unwrap_or_default()
+                ));
+            }
+            let id = self.setup_client(pack, profile).await?;
+            return Ok(format!("{id}, selected in the launcher profile"));
+        }
 
         match def.kind {
             crate::pack::LoaderKind::FabricMeta => {
@@ -4192,6 +4488,27 @@ fn curseforge_key_needed() -> Error {
     )
 }
 
+/// The store's handle for the pack version being imported, where the source
+/// names one.
+fn origin_version_id(source: &ModpackSource, plan: &crate::modpack::PackPlan) -> Option<String> {
+    match source {
+        ModpackSource::ModrinthVersion(id) => Some(id.clone()),
+        ModpackSource::CurseForgeFile { file, .. } => Some(file.to_string()),
+        ModpackSource::ThunderstorePackage { version, .. } => version
+            .clone()
+            .or_else(|| (!plan.version.is_empty()).then(|| plan.version.clone())),
+        _ => None,
+    }
+}
+
+/// Whether a release published at `candidate` came out after one published at
+/// `current`. Both are ISO 8601 timestamps from the same source, so they
+/// order as text. A missing date says nothing, so it does not block an
+/// update; that keeps sources without dates working as they did.
+pub(crate) fn is_later(candidate: &str, current: &str) -> bool {
+    candidate.is_empty() || current.is_empty() || candidate > current
+}
+
 pub fn sanitize_name(name: &str) -> String {
     name.trim()
         .chars()
@@ -4260,6 +4577,7 @@ mod tests {
                 })
                 .collect(),
             web_url: String::new(),
+            ..Default::default()
         }
     }
 
@@ -4295,6 +4613,16 @@ mod tests {
             Engine::newest_usable(&pack, &releases, false, &targets),
             Some("5.20.1")
         );
+    }
+
+    #[test]
+    fn an_older_stable_release_is_not_an_update_over_a_newer_beta() {
+        // Trade Cycling: 1.0.18 is a 2025 beta, 1.0.7 the last 2023 release.
+        assert!(!is_later("2023-08-03T10:00:00Z", "2025-05-05T10:00:00Z"));
+        assert!(is_later("2025-06-01T10:00:00Z", "2025-05-05T10:00:00Z"));
+        assert!(!is_later("2025-05-05T10:00:00Z", "2025-05-05T10:00:00Z"));
+        // No date to go on: do not hide the update.
+        assert!(is_later("2023-08-03T10:00:00Z", ""));
     }
 
     #[test]

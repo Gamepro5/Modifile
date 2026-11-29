@@ -163,6 +163,22 @@ impl ModId {
         }
     }
 
+    /// The project's page, in the right game's corner of the index.
+    ///
+    /// Thunderstore is split per game, and its bare `/package/<ns>/<name>/`
+    /// address is the one left over from when it only hosted Risk of Rain 2 —
+    /// so a R.E.P.O. mod linked that way opens on the Risk of Rain 2 site. With
+    /// the game's community slug the link goes where the mod actually is.
+    pub fn web_url_in(&self, community: Option<&str>) -> String {
+        match (self.kind, community.filter(|c| !c.is_empty())) {
+            (SourceKind::Thunderstore, Some(community)) => format!(
+                "https://thunderstore.io/c/{community}/p/{}/{}/",
+                self.owner, self.repo
+            ),
+            _ => self.web_url(),
+        }
+    }
+
     pub fn web_url(&self) -> String {
         match self.kind {
             SourceKind::GitHub | SourceKind::GitLab | SourceKind::Gitea => format!(
@@ -376,7 +392,7 @@ pub struct Asset {
     pub sha512: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Release {
     pub tag: String,
     #[serde(default)]
@@ -388,6 +404,99 @@ pub struct Release {
     pub assets: Vec<Asset>,
     #[serde(default)]
     pub web_url: String,
+    /// The game versions this build says it runs on, where the source says.
+    /// Empty means the source does not publish it — never "runs on none".
+    #[serde(default)]
+    pub game_versions: Vec<String>,
+    /// The mod loaders this build is for, lowercased, where the source says.
+    #[serde(default)]
+    pub loaders: Vec<String>,
+    /// Other projects this build declares a relationship with.
+    #[serde(default)]
+    pub dependencies: Vec<Dependency>,
+}
+
+/// How one build relates to another project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DependencyKind {
+    /// Will not load without it.
+    Required,
+    /// Works better with it; never added on its own.
+    Optional,
+    /// Must not be installed alongside.
+    Incompatible,
+    /// Already bundled inside this build; nothing to fetch.
+    Embedded,
+}
+
+/// A declared relationship between one build and another project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dependency {
+    /// The other project, when the source names it. Modrinth sometimes names
+    /// only a version, which [`Dependency::version_id`] then carries.
+    pub id: Option<ModId>,
+    /// The source's handle for one exact build of it, when it names one.
+    #[serde(default)]
+    pub version_id: Option<String>,
+    pub kind: DependencyKind,
+}
+
+impl Release {
+    /// Projects this build will not load without.
+    pub fn required(&self) -> impl Iterator<Item = &Dependency> {
+        self.dependencies
+            .iter()
+            .filter(|d| d.kind == DependencyKind::Required)
+    }
+}
+
+/// Which sides of the game a project runs on, as its source declares.
+///
+/// Modrinth publishes this per project; it is what keeps a shader mod off a
+/// dedicated server, where it would stop the server from starting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Sides {
+    pub client: Support,
+    pub server: Support,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Support {
+    Required,
+    Optional,
+    Unsupported,
+    /// The source did not say.
+    #[default]
+    Unknown,
+}
+
+impl Support {
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "required" => Support::Required,
+            "optional" => Support::Optional,
+            "unsupported" => Support::Unsupported,
+            _ => Support::Unknown,
+        }
+    }
+
+    /// Whether a mod with this support belongs on that side at all.
+    pub fn wanted(self) -> bool {
+        self != Support::Unsupported
+    }
+}
+
+impl Sides {
+    /// Client-only: the server must not get it.
+    pub fn client_only(self) -> bool {
+        self.client.wanted() && self.server == Support::Unsupported
+    }
+
+    /// Server-only: the client must not get it.
+    pub fn server_only(self) -> bool {
+        self.server.wanted() && self.client == Support::Unsupported
+    }
 }
 
 /// One result from searching for a mod by name, whichever index answered.
@@ -468,6 +577,20 @@ impl SearchHit {
             self.title.clone()
         }
     }
+}
+
+/// What a list row needs to show a project by name: cheap, and fetched in
+/// bulk.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Summary {
+    /// Every handle the project answers to — an id and a slug — so a profile
+    /// entry stored under either can find it.
+    pub keys: Vec<String>,
+    pub title: String,
+    pub icon_url: Option<String>,
+    #[serde(skip)]
+    pub sides: Sides,
+    pub summary: String,
 }
 
 /// Repository facts used for the trust ladder, not for installing.
@@ -587,6 +710,18 @@ mod tests {
     fn display_drops_the_empty_owner() {
         assert_eq!(ModId::project(SourceKind::Modrinth, "sodium").display(), "sodium");
         assert_eq!(ModId::github("a", "b").display(), "a/b");
+    }
+
+    #[test]
+    fn a_thunderstore_page_is_in_its_own_games_community() {
+        let id: ModId = "thunderstore:Zehs/REPOLib".parse().unwrap();
+        assert_eq!(
+            id.web_url_in(Some("repo")),
+            "https://thunderstore.io/c/repo/p/Zehs/REPOLib/"
+        );
+        // Other sources do not care about a community.
+        let mr = ModId::project(SourceKind::Modrinth, "sodium");
+        assert_eq!(mr.web_url_in(Some("repo")), mr.web_url());
     }
 
     #[test]

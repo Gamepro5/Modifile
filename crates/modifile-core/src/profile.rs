@@ -83,6 +83,25 @@ pub struct Profile {
     pub loader_version: Option<String>,
     #[serde(default)]
     pub mods: Vec<ModEntry>,
+    /// How each target receives this profile's files, keyed by target id.
+    ///
+    /// A target with no entry gets its game's default — see
+    /// [`crate::pack::CompiledPack::default_install`]. A standalone target (a
+    /// Minecraft dedicated server) does not exist for a profile at all until
+    /// an entry is written here, because there is no game folder to find: the
+    /// profile's own folder *is* the server.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub installs: BTreeMap<String, Install>,
+    /// The modpack this profile was made from, when it was made from one.
+    ///
+    /// Kept so the profile can still answer "which of these mods did the pack
+    /// choose, and which did I?" after weeks of edits, and so the pack can be
+    /// moved to a newer version without throwing those edits away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<PackOrigin>,
+    /// How the game is started for this profile.
+    #[serde(default, skip_serializing_if = "LaunchOptions::is_empty")]
+    pub launch: LaunchOptions,
     /// Obsolete, and read only so an older profile still loads.
     ///
     /// Play used to install into the game folder and undo it afterwards, which
@@ -92,6 +111,95 @@ pub struct Profile {
     #[serde(default, skip_serializing)]
     pub revert_on_exit: bool,
 }
+
+/// A profile's own launch settings. Only the game's `[launch]` rules decide
+/// which of these mean anything.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct LaunchOptions {
+    /// Memory chosen by the user, in MB. Wins over everything else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mb: Option<u32>,
+    /// What the pack this profile came from recommends. A number only — see
+    /// [`crate::pack::LaunchRules`] for why a pack never supplies arguments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_memory_mb: Option<u32>,
+    /// Extra arguments the user typed. Never filled from a pack or a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<String>,
+}
+
+impl LaunchOptions {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    /// The user's arguments split the way a shell would: on spaces, with
+    /// double quotes keeping a spaced value together.
+    pub fn arg_list(&self) -> Vec<String> {
+        split_args(self.args.as_deref().unwrap_or(""))
+    }
+}
+
+/// Split an argument line on whitespace, honouring double quotes.
+pub fn split_args(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut any = false;
+    for c in line.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    out.push(std::mem::take(&mut current));
+                    any = false;
+                }
+            }
+            c => {
+                current.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        out.push(current);
+    }
+    out
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::split_args;
+    use crate::pack::MemoryRule;
+
+    #[test]
+    fn arguments_split_like_a_shell() {
+        assert_eq!(split_args(r#"-a  -b "two words" -c="x y""#), ["-a", "-b", "two words", "-c=x y"]);
+        assert_eq!(split_args(r#"  "" "#), [""]);
+        assert!(split_args("   ").is_empty());
+    }
+
+    #[test]
+    fn memory_suggestions_grow_with_mods_and_fit_the_machine() {
+        let rule = MemoryRule { default_mb: 3072, min_mb: 1024, scale_with_mods: true };
+        assert_eq!(rule.suggest(10, 32768), 3072);
+        assert_eq!(rule.suggest(100, 32768), 4096);
+        assert_eq!(rule.suggest(358, 32768), 8192);
+        // Never more than half the machine.
+        assert_eq!(rule.suggest(358, 8192), 4096);
+        // Unknown RAM: the tier stands.
+        assert_eq!(rule.suggest(358, 0), 8192);
+        // A tiny machine still gets the minimum.
+        assert_eq!(rule.suggest(358, 1024), 1024);
+    }
+}
+
+/// Pack memory recommendations are clamped to this, so a pack cannot ask for
+/// something absurd and have the game refuse to start.
+pub const MAX_PACK_MEMORY_MB: u32 = 32 * 1024;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ModEntry {
@@ -123,6 +231,115 @@ pub struct ModEntry {
     /// its existing lock entry, because there is no API to ask.
     #[serde(default)]
     pub manual: bool,
+    /// Put here by the modpack the profile came from, rather than by the user.
+    ///
+    /// The distinction a modpack update needs: the pack may drop or bump its
+    /// own mods, and must never touch the ones you added yourself.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub from_pack: bool,
+    /// Added because another mod in the profile requires it, not because
+    /// anybody asked for it by name. Holds the mods that need it.
+    ///
+    /// Shown so a library like Fabric API does not look like something the
+    /// user forgot they installed, and so removing the last mod that needs it
+    /// can offer to remove it too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_by: Vec<ModId>,
+    /// Added automatically because something required it. Separate from
+    /// `required_by` so a library whose last dependant was removed can still
+    /// be recognised as one — and offered for removal rather than removed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dependency: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// How one target receives a profile's files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InstallMode {
+    /// Into the game's own folder, one profile at a time. Activating another
+    /// profile swaps this one out, keeping its settings. What World of
+    /// Warcraft has to do, because it reads addons from one fixed place.
+    #[default]
+    Shared,
+    /// Into a folder that belongs to this profile alone, and stays installed.
+    ///
+    /// Nothing is swapped, nothing collides with another profile, and every
+    /// change to the mod list is carried into the folder straight away. What
+    /// a Minecraft instance and a dedicated server both are.
+    Own,
+}
+
+impl InstallMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            InstallMode::Shared => "game folder",
+            InstallMode::Own => "own folder",
+        }
+    }
+}
+
+/// One target's installation settings for a profile.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Install {
+    #[serde(default)]
+    pub mode: InstallMode,
+    /// For [`InstallMode::Own`]: the folder. `None` is Modifile's default
+    /// location for this profile, which is right for a client instance and
+    /// rarely what anyone wants for a server they will go looking for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<PathBuf>,
+    /// Memory for a dedicated server's start script, in megabytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mb: Option<u32>,
+    /// The Java to run this target's installer and server with. `None` finds
+    /// one, preferring a build of the major version the game asks for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub java: Option<PathBuf>,
+}
+
+impl Install {
+    pub fn own(dir: Option<PathBuf>) -> Self {
+        Self {
+            mode: InstallMode::Own,
+            dir,
+            ..Self::default()
+        }
+    }
+}
+
+/// Where a profile made from a modpack came from.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct PackOrigin {
+    /// How to fetch the pack again, as `modifile pack add` would take it —
+    /// `modrinth:<slug>`, `curseforge:<project id>`, `thunderstore:<ns>/<name>`.
+    /// Empty for a pack imported from a file with no known home, which can be
+    /// shown but not updated.
+    #[serde(default)]
+    pub source: String,
+    /// The pack's own name, for display.
+    pub name: String,
+    /// The pack version this profile is on, as the pack labels it.
+    #[serde(default)]
+    pub version: String,
+    /// The store's handle for that version: a Modrinth version id, a
+    /// CurseForge file id, a Thunderstore version number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_id: Option<String>,
+    /// Pack mods the user took out. A pack update must not quietly put them
+    /// back, which is what re-importing used to do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<ModId>,
+}
+
+impl PackOrigin {
+    /// Whether this pack can be checked for a newer version.
+    pub fn updatable(&self) -> bool {
+        !self.source.trim().is_empty()
+    }
 }
 
 impl ModEntry {
@@ -135,6 +352,9 @@ impl ModEntry {
             file: None,
             prerelease: false,
             manual: false,
+            from_pack: false,
+            required_by: Vec::new(),
+            dependency: false,
         }
     }
 
@@ -159,6 +379,9 @@ impl Profile {
             loader: None,
             loader_version: None,
             mods: Vec::new(),
+            installs: BTreeMap::new(),
+            origin: None,
+            launch: LaunchOptions::default(),
             revert_on_exit: false,
         }
     }
@@ -189,8 +412,46 @@ impl Profile {
 
     pub fn remove(&mut self, id: &ModId) -> bool {
         let before = self.mods.len();
+        let was_pack = self.find(id).is_some_and(|m| m.from_pack);
         self.mods.retain(|m| &m.id != id);
-        self.mods.len() != before
+        let removed = self.mods.len() != before;
+        // A pack mod taken out stays out across pack updates.
+        if removed && was_pack {
+            if let Some(origin) = self.origin.as_mut() {
+                if !origin.removed.contains(id) {
+                    origin.removed.push(id.clone());
+                }
+            }
+        }
+        // Nothing needs it on this one's behalf any more.
+        for entry in &mut self.mods {
+            entry.required_by.retain(|r| r != id);
+        }
+        removed
+    }
+
+    /// Libraries that were only here because something now gone needed them.
+    ///
+    /// Not removed automatically: a library can be wanted for its own sake,
+    /// and the user is the one who knows. This is what to offer.
+    pub fn orphaned_dependencies(&self) -> Vec<ModId> {
+        self.mods
+            .iter()
+            .filter(|m| m.required_by.is_empty() && m.added_as_dependency())
+            .map(|m| m.id.clone())
+            .collect()
+    }
+
+    /// The installation settings for one target, as written in the profile.
+    pub fn install(&self, target: &str) -> Option<&Install> {
+        self.installs.get(target)
+    }
+}
+
+impl ModEntry {
+    /// Added on another mod's behalf rather than asked for by name.
+    pub fn added_as_dependency(&self) -> bool {
+        self.dependency && !self.from_pack
     }
 }
 

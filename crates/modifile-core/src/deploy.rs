@@ -853,6 +853,8 @@ mod tests {
                 maintainers: vec![],
                 icon: None,
                 art: None,
+                discord: None,
+                badge: None,
             },
             targets: vec![Target {
                 id: "client".into(),
@@ -866,6 +868,7 @@ mod tests {
                 steam: None,
                 candidates: vec![],
                 launch: vec![],
+                standalone: false,
             }],
             paths,
             assets: Default::default(),
@@ -875,6 +878,7 @@ mod tests {
             versions: Default::default(),
             loaders: Vec::new(),
             instance: None,
+            launch: Default::default(),
             search: Default::default(),
             running: Default::default(),
             install: vec![
