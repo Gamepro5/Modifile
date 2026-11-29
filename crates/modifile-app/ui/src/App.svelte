@@ -1,0 +1,212 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { installZoom } from "./lib/zoom.svelte";
+  import { getCurrentWebview } from "@tauri-apps/api/webview";
+  import { ui, go, refreshGames, openLink, openMfpack, toast, startupAppUpdate, installAppUpdate, isBusy } from "./lib/state.svelte";
+  import { api } from "./lib/api";
+  import Icon from "./lib/Icon.svelte";
+  import Thumb from "./lib/Thumb.svelte";
+  import Home from "./lib/Home.svelte";
+  import GamePage from "./lib/GamePage.svelte";
+  import Profile from "./lib/Profile.svelte";
+  import Settings from "./lib/Settings.svelte";
+  import ActivityLog from "./lib/ActivityLog.svelte";
+  import ProgressBar from "./lib/ProgressBar.svelte";
+
+  let logOpen = $state(false);
+  let dragging = $state(false);
+  onMount(() => {
+    refreshGames();
+    startupAppUpdate();
+    const removeZoom = installZoom();
+    // Web links open in the browser, never inside this window.
+    const onClick = (e: MouseEvent) => {
+      const a = (e.target as HTMLElement | null)?.closest("a[href]") as HTMLAnchorElement | null;
+      if (a && /^https?:/.test(a.href)) {
+        e.preventDefault();
+        openLink(a.href);
+      }
+    };
+    document.addEventListener("click", onClick);
+
+    // Drop a .mfpack anywhere on the window to open it.
+    let unlistenDrop: (() => void) | undefined;
+    getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const p = event.payload;
+        if (p.type === "enter" || p.type === "over") {
+          dragging = true;
+        } else if (p.type === "leave") {
+          dragging = false;
+        } else if (p.type === "drop") {
+          dragging = false;
+          const packs = p.paths.filter((f) => f.toLowerCase().endsWith(".mfpack"));
+          if (packs.length) openMfpack(packs[0]);
+          else if (p.paths.length) toast("warn", "Only .mfpack files can be dropped here.");
+        }
+      })
+      .then((u) => (unlistenDrop = u));
+
+    return () => {
+      document.removeEventListener("click", onClick);
+      removeZoom();
+      unlistenDrop?.();
+    };
+  });
+
+  const currentGame = $derived(
+    ui.route.page === "game" || ui.route.page === "profile" ? ui.route.game : null,
+  );
+  const busyText = $derived(Object.values(ui.busy)[0] ?? null);
+  const anyProgress = $derived(Object.values(ui.progress)[0]);
+  const lastLine = $derived(ui.log[ui.log.length - 1]);
+</script>
+
+<div class="shell">
+  <nav class="rail">
+    <button class="tile home" class:active={ui.route.page === "home"} title="All games" onclick={() => go({ page: "home" })}>
+      <img src="/logo.png" alt="Modifile" />
+    </button>
+    <div class="sep"></div>
+    <div class="games scroll">
+      {#each ui.games as game (game.id)}
+        <button
+          class="tile"
+          class:active={currentGame === game.id}
+          title={game.name}
+          onclick={() => go({ page: "game", game: game.id })}
+        >
+          <Thumb src={game.logo ?? game.icon} label={game.name} size={55} radius={13} badge={game.badge} contain={!!game.logo} />
+          {#if game.profiles.some((p) => p.installed)}<span class="dot"></span>{/if}
+        </button>
+      {/each}
+    </div>
+    <button class="tile tool" class:active={ui.route.page === "settings"} title="Settings" onclick={() => go({ page: "settings" })}>
+      <Icon name="settings" size={25} />
+    </button>
+  </nav>
+
+  <main>
+    <div class="page">
+      {#if ui.loading}
+        <div class="empty"><div class="spinner"></div></div>
+      {:else if ui.route.page === "home"}
+        <Home />
+      {:else if ui.route.page === "game"}
+        {#key ui.route.game}<GamePage game={ui.route.game} />{/key}
+      {:else if ui.route.page === "profile"}
+        {#key `${ui.route.game}/${ui.route.name}`}
+          <Profile game={ui.route.game} name={ui.route.name} initialTab={ui.route.tab} downloadOnOpen={ui.route.download} />
+        {/key}
+      {:else if ui.route.page === "settings"}
+        <Settings />
+      {/if}
+    </div>
+
+    {#if logOpen}
+      <div class="drawer"><ActivityLog onclose={() => (logOpen = false)} /></div>
+    {/if}
+    <footer class="status">
+      {#if busyText && anyProgress}
+        <span class="ellipsis">{anyProgress.label || busyText}</span>
+        {#if anyProgress.total > 0}<b class="count">{anyProgress.done}/{anyProgress.total}</b>{/if}
+        <span class="statusbar"><ProgressBar progress={anyProgress} compact /></span>
+      {:else if busyText}
+        <div class="spinner"></div>
+        <span class="ellipsis">{busyText}…</span>
+      {:else if lastLine}
+        <span class="ellipsis {lastLine.level}">{lastLine.text}</span>
+      {:else}
+        <span class="faint">Ready</span>
+      {/if}
+      <span class="grow"></span>
+      {#if ui.appUpdated}
+        <button class="small primary" onclick={() => api.relaunch().catch((e) => toast("error", String(e)))}
+          title="Modifile {ui.appUpdated} is installed; this window is still the old version">
+          <Icon name="refresh" size={16} />Restart to use {ui.appUpdated}
+        </button>
+      {:else if ui.appUpdate}
+        <button class="small" onclick={installAppUpdate} disabled={isBusy("app-update")}
+          title="Downloaded from GitHub and checked against its published SHA-256 before anything is replaced">
+          <Icon name="download" size={16} />{isBusy("app-update") ? "Updating…" : `Modifile ${ui.appUpdate.version} is out — update`}
+        </button>
+      {/if}
+      <button class="ghost small" onclick={() => (logOpen = !logOpen)}>
+        <Icon name="activity" size={18} /> Activity {ui.log.length ? `(${ui.log.length})` : ""}
+      </button>
+    </footer>
+  </main>
+</div>
+
+{#if dragging}
+  <div class="dropzone"><div><Icon name="file" size={40} /><b>Drop a .mfpack to open it</b></div></div>
+{/if}
+
+<div class="toasts">
+  {#each ui.toasts as t (t.id)}
+    <div class="toast {t.level}">{t.text}</div>
+  {/each}
+</div>
+
+<style>
+  .shell { display: grid; grid-template-columns: 85px 1fr; height: 100vh; }
+  .rail {
+    background: var(--rail);
+    border-right: 1px solid var(--line);
+    display: flex; flex-direction: column; align-items: center;
+    padding: 12px 0; gap: 10px; min-height: 0;
+  }
+  .games { display: flex; flex-direction: column; gap: 10px; align-items: center; flex: 1; width: 100%; padding: 3px 0; }
+  .games::-webkit-scrollbar { display: none; }
+  .sep { width: 40px; height: 1px; background: var(--line-strong); flex: none; }
+  .tile {
+    position: relative; width: 60px; height: 60px; padding: 3px; flex: none;
+    border: none; border-radius: 15px; background: transparent;
+  }
+  .tile:hover:not(:disabled) { background: var(--card-hover); }
+  .tile.active::before {
+    content: ""; position: absolute; left: -12px; top: 12px; bottom: 12px; width: 5px;
+    border-radius: 0 4px 4px 0; background: var(--accent);
+  }
+  .tile.home img { width: 55px; height: 55px; border-radius: 13px; }
+  .tile.tool { height: 50px; color: var(--muted); }
+  .tile.tool.active, .tile.tool:hover { color: var(--text); }
+  .dot {
+    position: absolute; right: 3px; bottom: 3px; width: 13px; height: 13px; border-radius: 50%;
+    background: var(--good); border: 2px solid var(--rail);
+  }
+
+  main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .drawer { height: 300px; border-top: 1px solid var(--line); background: var(--panel); flex: none; }
+  .status {
+    height: 38px; flex: none; display: flex; align-items: center; gap: 10px;
+    padding: 0 10px 0 18px; border-top: 1px solid var(--line); background: var(--rail);
+    font-size: 15px; color: var(--muted);
+  }
+  .status .count { color: var(--text); flex: none; }
+  .statusbar { width: 250px; display: flex; flex: none; }
+  .status .good { color: var(--good); }
+  .status .warn { color: var(--warn); }
+  .status .error { color: var(--bad); }
+
+  .dropzone {
+    position: fixed; inset: 0; z-index: 70; display: grid; place-items: center;
+    background: rgba(15, 17, 21, 0.75); pointer-events: none;
+  }
+  .dropzone > div {
+    display: flex; flex-direction: column; align-items: center; gap: 12px;
+    padding: 40px 60px; border: 3px dashed var(--accent); border-radius: 18px; color: var(--text);
+  }
+  .toasts { position: fixed; right: 20px; bottom: 52px; display: flex; flex-direction: column; gap: 10px; z-index: 60; }
+  .toast {
+    max-width: 525px; padding: 12px 18px; border-radius: var(--radius);
+    background: var(--raised); border: 1px solid var(--line-strong);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+    animation: rise 0.15s ease-out;
+  }
+  .toast.good { border-left: 4px solid var(--good); }
+  .toast.warn { border-left: 4px solid var(--warn); }
+  .toast.error { border-left: 4px solid var(--bad); }
+  @keyframes rise { from { transform: translateY(8px); opacity: 0; } }
+</style>

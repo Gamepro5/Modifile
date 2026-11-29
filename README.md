@@ -54,6 +54,129 @@ CurseForge, and **modpacks** from Modrinth, Thunderstore and CurseForge — so o
 tool covers a Minecraft `.mrpack` and a R.E.P.O. Thunderstore pack without
 keeping two launchers around.
 
+## The new app (Tauri)
+
+`crates/modifile-app` is the replacement for `modifile-gui`: the same core,
+with the window drawn as a web page in the **system** webview (WebView2 on
+Windows, WebKitGTK on Linux) instead of egui. No bundled browser, so it stays a
+small native binary rather than a 150 MB Electron app. It is laid out for wide
+screens instead of one long column:
+
+- **A profile is a workspace.** Its header carries the game version and loader
+  (click to change them, with a per-mod compatibility check first), the modpack
+  it came from (and whether that pack has a newer version), and Play / Start
+  server / Download. Tabs below: **Mods**, **Add mods**, **Installs**,
+  **Settings files**, **Activity**.
+- **Mods** is a dense table — icon, name, version, side, status — with filters
+  (from the pack, added by you, libraries, disabled, held back, needs attention),
+  bulk actions, and an inspector for the selected mod: its builds for your
+  version, which side it installs on, what needs it, where its source is.
+- **Add mods** searches only builds for the profile's version and loader, with
+  the result list and the mod's page side by side. Adding a mod adds the
+  libraries it requires.
+- **Installs** is where the client's own folder, the loader, and a dedicated
+  server live.
+
+Build and run it:
+
+```sh
+cd crates/modifile-app/ui
+npm install                        # from inside the folder: on Windows,
+npm run build                      # `npm --prefix <dir> install` ignores the prefix
+cd ../../..
+cargo run -p modifile-app
+```
+
+For live reloading while editing the UI, run
+`cargo tauri dev -- --no-default-features` inside `crates/modifile-app`: the
+default build serves the bundled `ui/dist`, the dev one a Vite server.
+
+It is outside the workspace's `default-members` until it replaces
+`modifile-gui`, so `cargo build` and the release workflow are unchanged.
+
+## Minecraft: own folders, servers, versions
+
+**Every Minecraft profile has a folder of its own.** It is installed and stays
+installed; the Minecraft launcher gets a `<profile> (Modifile)` entry pointing
+its game directory there, with the profile's loader build selected — so it
+works however you start the game. `.minecraft` stays vanilla and profiles never
+swap each other out. A profile can still be switched to the old behaviour —
+swapped into `.minecraft` on Activate — under **Installs**, or with
+`modifile set <profile> --install shared`.
+
+**Servers are built, not found.** Give a profile a folder and Modifile puts a
+dedicated server there:
+
+- the server jar, checked against Mojang's published SHA-1;
+- the loader — Fabric's server launcher, or **Forge / NeoForge by running their
+  official installer** (`--installServer`), downloaded from their own Maven;
+- `start.bat` and `start.sh`, with the memory you chose, which work without
+  Modifile;
+- `eula.txt`, only when you say you accept the EULA;
+- the profile's mods, minus the client-only ones.
+
+The folder then stays in step with the profile — every download updates it —
+and is never swapped. **Start server** opens it in a console window of its own,
+so closing Modifile does not stop it. Worlds and `server.properties` are never
+touched, and deleting the profile leaves the folder.
+
+```sh
+modifile server java  pack                      # which Java it needs, which you have
+modifile server setup pack --dir ~/servers/pack --memory 6144 --accept-eula
+modifile server start pack
+```
+
+**Java is found, not demanded.** Each Minecraft version says which Java it was
+built for. Modifile looks on `PATH`, `JAVA_HOME`, the usual vendor folders, and
+inside the Minecraft launcher's own runtimes — which everybody who plays already
+has — and picks the exact major, or the nearest newer one.
+
+**Versions are chosen from what exists.** The game version comes from Mojang's
+list and the loader build from Fabric's, Quilt's, Forge's or NeoForge's own,
+instead of a text box. Mods are resolved only against builds for that version
+and loader — on CurseForge too, which used to accept a Fabric build into a Forge
+profile. Changing either first shows, mod by mod, which have a build for the
+new combination; the ones that do not are switched off, not removed.
+
+```sh
+modifile mc versions
+modifile mc loaders neoforge 1.21.1
+modifile compat pack --game-version 1.21.1            # what would follow
+modifile compat pack --game-version 1.21.1 --apply
+```
+
+**Dependencies and sides.** Adding a mod adds the libraries it declares as
+required (Fabric API for most Fabric mods), marked as such, and keeps a mod its
+source calls client-only — shaders, Sodium, minimaps — off the server.
+
+**Memory.** The launcher's default 2 GB is too little for a big pack, so each
+profile gets a suggestion that grows with its mod count (4 GB past 40 mods,
+6 GB past 120, 8 GB past 250), never more than half the computer's RAM. Change
+it under **Installs → Starting the game**; the launcher entry is rewritten
+straight away. A `.mfpack` carries its author's choice as a recommendation.
+
+**Launch options are generic, and only yours.** A game pack declares that its
+game takes a memory size (`[launch.memory]`, with `default_mb`, `min_mb` and
+`scale_with_mods`), and a `.mfpack` may carry `memory_mb`. Neither can carry
+arguments: Java arguments alone can run programs (`-XX:OnOutOfMemoryError`,
+`-javaagent`), and a pack must never name something to execute. Extra
+arguments are a setting you type, per profile — Java arguments for Minecraft,
+game arguments for anything Play starts.
+
+## Modpacks remember where they came from
+
+A profile made from a modpack records the pack and its version, which mods the
+pack chose and which you added, and which pack mods you took out. **Updating
+the pack** reads the new version and shows the difference first: the pack's own
+mods follow the pack, yours stay, and the ones you removed stay removed. The
+pack's loader build is held, as its mods are.
+
+```sh
+modifile pack update pack            # show what the newest version changes
+modifile pack update pack --yes      # take it
+modifile pack update pack --from ./Newer.Pack.mrpack --yes
+```
+
 ## Quick start (GUI)
 
 Run `modifile-gui`. Everything is doable from the window — you never need the
@@ -297,6 +420,16 @@ target = "BepInEx/core/BepInEx.Preloader.dll"    # what doorstop invokes
 # because the game loads them by name at startup. Inert unless Modifile
 # launches the game with redirection switched on.
 game_files = ["winhttp.dll", "doorstop_config.ini"]
+# Give each profile's client a folder of its own by default, rather than
+# swapping it into the game's folder. Only meaningful where the game can be
+# pointed there permanently (Minecraft's launcher); see "Minecraft" above.
+own_by_default = false
+
+# Games whose mods are built per game version and loader.
+[versions]
+loaders = ["fabric", "forge"]
+needs_game_version = true
+catalog = "minecraft"        # a version list Modifile knows how to fetch
 
 # A target is a client, a dedicated server, or a game flavor.
 [[targets]]
@@ -307,6 +440,8 @@ markers = ["valheim_server.exe", "valheim_server.x86_64"]  # any one identifies 
 processes = ["valheim_server.exe"]   # deploying is refused while these run
 candidates = ["${HOME}/.steam/steam/steamapps/common/Valheim dedicated server"]
 asset_reject = ["*-client*"]  # rejections only this target applies
+standalone = false            # true = Modifile builds it in a folder you choose
+                              # (a Minecraft server) instead of finding it
 
 [targets.steam]
 app_id = 896660
@@ -482,8 +617,10 @@ kind = "fabric-meta"
 meta = "https://meta.fabricmc.net/v2"
 prefix = "fabric"
 
-# 3. `installer` — it patches the game and has to actually run, so Modifile
-#    links to it rather than pretending.
+# 3. `installer` — it patches the game and has to actually run. For Forge and
+#    NeoForge, Modifile downloads the official installer from their own Maven
+#    and runs it with Java. Where it comes from is fixed in Modifile, not the
+#    pack: a pack can name a loader, never a jar to execute.
 [[loaders]]
 id = "neoforge"
 kind = "installer"
@@ -668,8 +805,23 @@ modifile selfupdate --check-on-startup false # stop looking
 modifile selfupdate --automatic true         # install without asking
 ```
 
-In the GUI a strip appears across the top — *"Modifile 1.2 is available"*, with
-**What's new** and **Update now** — and Settings has both switches.
+In the app a button appears in the status bar — *"Modifile 1.3 is out —
+update"* — then *"Restart to use 1.3"*, and Settings → Updates has both
+switches and a **Check now**.
+
+**Moving to the new app is an ordinary update.** On Windows the Tauri app is
+published as `modifile-gui.exe`, the name every install already has, so an
+older copy updates straight onto it — same folder, same shortcuts, same data.
+Linux keeps the egui window until it can ship self-contained, because a
+missing WebKitGTK would stop the new binary before it could say why.
+
+**It stays updatable even when the window cannot open.** Before the window is
+created, the app checks for Microsoft Edge WebView2 and offers to install it
+(per user, no administrator prompt) if it is missing. If a release ever crashes
+on start, a plain Windows dialog says so, saves the details to
+`app-crash.log` in the data folder, and offers to install the newest version
+through the command-line `modifile` beside it. Nobody has to download Modifile
+again by hand.
 
 **Checking is on by default; installing is not.** Replacing the program someone
 is running is not a thing to do on a default, so it asks. Turn on *Install them
@@ -766,9 +918,11 @@ A game that cannot be instanced gets **no Play button**, and says why. Giving it
 one would mean modifying the install and putting it back — exactly the design
 this replaced.
 
-Minecraft is the honest half-measure: Modifile writes a launcher profile
-pointing at the instance, and the launcher owns the process, so Play opens the
-launcher and you pick the profile there.
+For Minecraft the profile's own folder *is* the instance, and the launcher
+entry Modifile writes selects the profile's loader build — not
+`latest-release`, which earlier builds left behind and which quietly launched
+vanilla. The launcher owns the process, so Play opens the launcher with that
+entry ready.
 
 **Modifile will not start a game unmodded and say nothing.** Play on a profile
 that has not been set up refuses rather than launching vanilla and letting you
@@ -869,23 +1023,21 @@ Settings.
 - CurseForge and Modrinth pack formats are Minecraft-only by definition
   (`manifestType: "minecraftModpack"`, and `.mrpack` defines only Minecraft).
   Thunderstore's format is the one that carries packs for other games.
-- A pack's loader *version* is recorded and reported, not pinned — Modifile
-  installs the newest stable build of that loader.
 - Thunderstore's API serves one version at a time and rate-limits hard.
   Modifile holds its own concurrency down and retries with backoff, which is why
   importing a large pack takes a few seconds longer than it looks like it should.
-- Dependency resolution is still the pack's job, not Modifile's. A pack lists
-  what it needs; nothing here works out what a pack forgot.
+- Dependencies are added when *you* add a mod. A pack's own list is taken as
+  its author wrote it; nothing here second-guesses what a pack chose.
 
 ## What it deliberately does not do
 
 - **No Nexus.** It gates download links behind a premium account, so there is
   nothing a client like this can fetch. CurseForge *is* supported now, on its
   own terms — you supply the key, and some mods still cannot be fetched at all.
-- **No dependency resolution or loader/version matching for Minecraft.** It
-  installs the release you asked for. Pin versions when a mod is
-  version-sensitive. A modpack does this for you, because its author already
-  worked out the combination.
+- **Required dependencies only, and only from the indexes that declare them**
+  (Modrinth and CurseForge). Optional ones are never added on their own, and a
+  version range a mod declares is not solved for — the newest build for your
+  game version and loader is taken.
 - **Attestation checking is API-based, not full offline Sigstore verification.**
   The certificate chain and transparency log are not yet verified locally.
 
@@ -909,8 +1061,13 @@ Settings.
 
 ```
 crates/modifile-core/  engine, packs, store, deploy, trust, modpacks, sources
+  install.rs             own folders vs. the game's folder, per target
+  minecraft.rs           version list, server jars, Java, Forge/NeoForge installers
+  resolve.rs             adding with dependencies, version compatibility
+  packupdate.rs          moving a modpack profile to a newer pack version
 crates/modifile-cli/   the `modifile` command
-crates/modifile-gui/   egui desktop app (no webview, no Electron)
+crates/modifile-app/   the Tauri app: Rust commands + a Svelte front end in ui/
+crates/modifile-gui/   egui desktop app, until modifile-app replaces it
   main.rs                state, background work, the profile page
   shell.rs               game rail, game grid, a game's page
   browse.rs  detail.rs   finding mods, and the page about one
@@ -918,7 +1075,7 @@ crates/modifile-gui/   egui desktop app (no webview, no Electron)
 packs/                 bundled game packs
 ```
 
-`cargo test` runs 165 tests, including ones that exercise the bundled packs
+`cargo test` runs over 220 tests, including ones that exercise the bundled packs
 directly — flavor selection, client/server routing, zip-slip rejection,
 modpack override routing, and the refusal to let a pack name an executable
 outside the game folder.

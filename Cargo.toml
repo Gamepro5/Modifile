@@ -4,6 +4,15 @@ members = [
     "crates/modifile-core",
     "crates/modifile-cli",
     "crates/modifile-gui",
+    "crates/modifile-app",
+]
+# The Tauri app needs its web front end built first (`npm run build` inside
+# crates/modifile-app/ui, or `cargo tauri build` from that crate),
+# so a plain `cargo build` leaves it out until it replaces modifile-gui.
+default-members = [
+    "crates/modifile-core",
+    "crates/modifile-cli",
+    "crates/modifile-gui",
 ]
 
 [workspace.package]

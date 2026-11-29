@@ -1,0 +1,2149 @@
+//! Modifile's desktop app.
+//!
+//! The window is a web page in the system webview; everything it does goes
+//! through the commands below, which are thin: they load a profile, call
+//! `modifile-core`, and hand back a view model shaped for the screen. Nothing
+//! about modding lives here — if a rule is worth having, it belongs in core,
+//! where the command line gets it too.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod rescue;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use modifile_core::engine::{DeployOptions, Event, ModpackSource};
+use modifile_core::pack::{CompiledPack, TargetKind};
+use modifile_core::profile::{InstallMode, ModEntry, ProfileId};
+use modifile_core::{Engine, Lock, ModId, Paths, Profile};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, State};
+use tokio::sync::{Mutex, RwLock};
+
+type Res<T> = Result<T, String>;
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+struct App {
+    paths: Paths,
+    /// Shared so that work which cannot cross threads mid-flight can run on a
+    /// blocking thread of its own — see [`off_thread`].
+    engine: Arc<RwLock<Engine>>,
+    /// Mod names and icons, per profile, so switching back to a profile does
+    /// not ask the indexes again.
+    summaries: Mutex<HashMap<String, BTreeMap<String, modifile_core::source::Summary>>>,
+    /// A pack update that has been read and shown but not applied yet.
+    pending_updates: Mutex<HashMap<String, modifile_core::packupdate::PackUpdate>>,
+    /// Each game's artwork, looked up once per run.
+    art: Mutex<HashMap<String, modifile_core::gameart::GameArt>>,
+}
+
+fn load_token(paths: &Paths) -> Option<String> {
+    std::fs::read_to_string(paths.token_file())
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .or_else(|| std::env::var("GITHUB_TOKEN").ok())
+        .filter(|t| !t.trim().is_empty())
+}
+
+fn pid(game: &str, name: &str) -> ProfileId {
+    ProfileId::new(game, name)
+}
+
+fn load_profile(paths: &Paths, game: &str, name: &str) -> Res<Profile> {
+    Profile::load(&paths.profile_file(&pid(game, name))).map_err(err)
+}
+
+fn save_profile(paths: &Paths, profile: &Profile) -> Res<()> {
+    profile.save(&paths.profile_file(&profile.id())).map_err(err)
+}
+
+fn pack_of<'e>(engine: &'e Engine, game: &str) -> Res<&'e CompiledPack> {
+    engine
+        .pack(game)
+        .ok_or_else(|| format!("no game pack for `{game}`"))
+}
+
+/// Run engine work that fans out concurrently on a blocking thread, driven by
+/// `block_on`.
+///
+/// Resolving a profile runs a closure per mod under `buffer_unordered`, and
+/// the compiler cannot prove such a future `Send` — which every async command
+/// has to be. Driven to completion on a thread of its own it does not need to
+/// be, and the window stays responsive either way.
+async fn off_thread<T, F, Fut>(engine: Arc<RwLock<Engine>>, work: F) -> Res<T>
+where
+    T: Send + 'static,
+    F: FnOnce(Arc<RwLock<Engine>>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Res<T>>,
+{
+    let handle = tokio::runtime::Handle::current();
+    tauri::async_runtime::spawn_blocking(move || handle.block_on(work(engine)))
+        .await
+        .map_err(err)?
+}
+
+/// Bring every folder this profile owns in line with it, right now.
+///
+/// An own folder is a promise that it always holds exactly the profile's
+/// enabled, downloaded mods. So anything that changes that — removing a mod,
+/// switching one off, moving it to the other side — is applied at once, not
+/// left for a button. Mods not downloaded yet arrive with the download that
+/// follows. Failures go to the activity log; the change itself stands.
+fn apply_own(app: &AppHandle, engine: &Engine, paths: &Paths, game: &str, name: &str) {
+    let Ok(pack) = pack_of(engine, game) else { return };
+    let Ok(profile) = load_profile(paths, game, name) else { return };
+    let Ok(lock) = Lock::load(&paths.lock_file(&profile.id())) else { return };
+    for (target, result) in engine.sync_own_sites(pack, &profile, &lock, DeployOptions::default()) {
+        if let Err(e) = result {
+            say(app, "error", format!("{}: could not update its folder: {e}", target.name));
+        }
+    }
+    let _ = engine.refresh_launcher_profile(pack, &profile);
+}
+
+/// Push a line to the activity panel.
+fn say(app: &AppHandle, level: &str, text: impl Into<String>) {
+    let _ = app.emit(
+        "activity",
+        serde_json::json!({ "level": level, "text": text.into() }),
+    );
+}
+
+/// Turn the core's progress events into activity lines.
+fn reporter(app: &AppHandle) -> modifile_core::engine::Reporter {
+    let app = app.clone();
+    Arc::new(move |event: Event| {
+        let (level, text) = match event {
+            Event::Resolving(_) => return,
+            Event::Resolved { id, version } => ("info", format!("{} → {version}", id.display())),
+            Event::Downloading { id, asset, size } => (
+                "info",
+                format!("downloading {} ({}, {})", id.display(), asset, modifile_core::format_bytes(size)),
+            ),
+            Event::Cached { .. } => return,
+            Event::UpdateAvailable { id, latest, .. } => {
+                ("warn", format!("{}: {latest} is out — this one has to be updated by hand", id.display()))
+            }
+            Event::HeldBack { id, have, latest } => {
+                ("warn", format!("{}: held at {have}, {latest} is out", id.display()))
+            }
+            Event::Installed { id, version, .. } => ("info", format!("{} {version} ready", id.display())),
+            Event::Failed { id, error } => ("error", format!("{}: {error}", id.display())),
+            Event::Pack { stage, detail } => ("info", format!("{stage}: {detail}")),
+        };
+        say(&app, level, text);
+    })
+}
+
+/// The activity reporter, plus a running count for a progress bar.
+///
+/// Every mod a sync touches ends in exactly one of `Cached`, `Installed` or
+/// `Failed`, so counting the distinct ids that reached one of those is how far
+/// through the list it is. Sent as a `progress` event keyed by profile, so the
+/// window can show it on the right page.
+fn tracked(app: &AppHandle, key: String, total: usize) -> modifile_core::engine::Reporter {
+    let inner = reporter(app);
+    let done = Arc::new(std::sync::Mutex::new(std::collections::HashSet::<String>::new()));
+    let app = app.clone();
+    let send = move |done: usize, label: Option<String>| {
+        let _ = app.emit(
+            "progress",
+            serde_json::json!({ "key": key, "done": done, "total": total, "label": label }),
+        );
+    };
+    send(0, Some("Starting…".to_string()));
+    Arc::new(move |event: Event| {
+        let (finished, label) = match &event {
+            Event::Cached { id, .. } | Event::Installed { id, .. } | Event::Failed { id, .. } => {
+                (Some(id.to_string()), None)
+            }
+            Event::Downloading { id, .. } => (None, Some(format!("Downloading {}", id.display()))),
+            Event::Resolving(id) => (None, Some(format!("Checking {}", id.display()))),
+            _ => (None, None),
+        };
+        let count = {
+            let mut seen = done.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(id) = finished {
+                seen.insert(id);
+            }
+            seen.len()
+        };
+        send(count.min(total), label);
+        inner(event);
+    })
+}
+
+// ---------------------------------------------------------------------------
+// View models
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct TargetView {
+    id: String,
+    name: String,
+    kind: &'static str,
+    root: Option<String>,
+    remembered: bool,
+    standalone: bool,
+}
+
+#[derive(Serialize)]
+struct GameView {
+    id: String,
+    name: String,
+    description: String,
+    icon: Option<String>,
+    /// The game's logo, for small tiles, when one is known. Small tiles use
+    /// `icon` otherwise.
+    logo: Option<String>,
+    banner: Option<String>,
+    /// A few letters on the tile, for editions that share artwork.
+    badge: Option<String>,
+    has_modpacks: bool,
+    catalog: Option<String>,
+    loaders: Vec<String>,
+    needs_game_version: bool,
+    can_own_client: bool,
+    server_target: Option<String>,
+    instanced: bool,
+    targets: Vec<TargetView>,
+    profiles: Vec<ProfileCard>,
+}
+
+#[derive(Serialize)]
+struct OriginView {
+    name: String,
+    version: String,
+    source: String,
+    updatable: bool,
+    removed: usize,
+}
+
+#[derive(Serialize)]
+struct ProfileCard {
+    name: String,
+    /// The profile's own picture, as a `data:` URL.
+    icon: Option<String>,
+    game: String,
+    game_version: Option<String>,
+    loader: Option<String>,
+    mods: usize,
+    origin: Option<OriginView>,
+    installed: bool,
+    has_server: bool,
+    client_mode: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct LoaderView {
+    name: String,
+    /// installed | missing | wrong | other | manual
+    state: &'static str,
+    installed: Option<String>,
+    wanted: Option<String>,
+    text: String,
+}
+
+#[derive(Serialize)]
+struct ServerView {
+    set_up: bool,
+    game_version: Option<String>,
+    loader: Option<String>,
+    loader_version: Option<String>,
+    memory_mb: u32,
+    java: Option<String>,
+    eula: bool,
+    matches_profile: bool,
+}
+
+#[derive(Serialize)]
+struct SiteView {
+    target_id: String,
+    target_name: String,
+    kind: &'static str,
+    mode: &'static str,
+    can_own: bool,
+    standalone: bool,
+    dir: Option<String>,
+    game_root: Option<String>,
+    chosen: bool,
+    /// Files of this profile placed here right now.
+    files: usize,
+    /// Shared mode: which profile occupies the game folder, if any.
+    occupied_by: Option<String>,
+    loader: Option<LoaderView>,
+    server: Option<ServerView>,
+    running: Option<String>,
+    launcher_version: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ModRow {
+    id: String,
+    source: &'static str,
+    fallback_title: String,
+    version: Option<String>,
+    pinned: Option<String>,
+    upstream: Option<String>,
+    enabled: bool,
+    side: &'static str,
+    from_pack: bool,
+    dependency: bool,
+    required_by: Vec<String>,
+    trust: Option<&'static str>,
+    trust_level: Option<String>,
+    trust_note: String,
+    downloaded: bool,
+    size: u64,
+    manual: bool,
+    prerelease: bool,
+    web_url: String,
+}
+
+#[derive(Serialize)]
+struct ProfileView {
+    name: String,
+    icon: Option<String>,
+    game: String,
+    game_name: String,
+    game_version: Option<String>,
+    loader: Option<String>,
+    loader_version: Option<String>,
+    catalog: Option<String>,
+    loaders: Vec<String>,
+    needs_game_version: bool,
+    origin: Option<OriginView>,
+    sites: Vec<SiteView>,
+    mods: Vec<ModRow>,
+    server_target: Option<String>,
+    can_play: bool,
+    play_note: String,
+    orphans: Vec<String>,
+    missing: usize,
+    /// Memory for the game, when it has a memory setting.
+    memory: Option<modifile_core::install::MemoryChoice>,
+    /// The user's own launch arguments.
+    launch_args: Option<String>,
+    /// Whether this game can be started from here at all (else the launch
+    /// settings have nothing to apply to).
+    launchable: bool,
+}
+
+fn origin_view(profile: &Profile) -> Option<OriginView> {
+    profile.origin.as_ref().map(|o| OriginView {
+        name: o.name.clone(),
+        version: o.version.clone(),
+        source: o.source.clone(),
+        updatable: o.updatable(),
+        removed: o.removed.len(),
+    })
+}
+
+fn kind_label(kind: TargetKind) -> &'static str {
+    match kind {
+        TargetKind::Client => "client",
+        TargetKind::Server => "server",
+    }
+}
+
+fn side_of(pack: &CompiledPack, entry: &ModEntry) -> &'static str {
+    let Some(targets) = &entry.targets else {
+        return "both";
+    };
+    let kinds: Vec<TargetKind> = targets
+        .iter()
+        .filter_map(|t| pack.target(t).map(|t| t.kind))
+        .collect();
+    let client = kinds.contains(&TargetKind::Client);
+    let server = kinds.contains(&TargetKind::Server);
+    match (client, server) {
+        (true, false) => "client",
+        (false, true) => "server",
+        _ => "both",
+    }
+}
+
+fn loader_view(state: modifile_core::loader::LoaderState, name: &str) -> LoaderView {
+    use modifile_core::loader::LoaderState;
+    match state {
+        LoaderState::Installed { version } => LoaderView {
+            name: name.to_string(),
+            state: "installed",
+            text: format!("{name} {version}"),
+            installed: Some(version),
+            wanted: None,
+        },
+        LoaderState::WrongVersion { version } => LoaderView {
+            name: name.to_string(),
+            state: "wrong",
+            text: format!("{name} {version} — built for a different game version"),
+            installed: Some(version),
+            wanted: None,
+        },
+        LoaderState::OtherVersion { installed, wanted } => LoaderView {
+            name: name.to_string(),
+            state: "other",
+            text: format!("{name} {installed} installed, this profile holds {wanted}"),
+            installed: Some(installed),
+            wanted: Some(wanted),
+        },
+        LoaderState::NotInstalled => LoaderView {
+            name: name.to_string(),
+            state: "missing",
+            text: format!("{name} is not installed"),
+            installed: None,
+            wanted: None,
+        },
+        LoaderState::Manual { page } => LoaderView {
+            name: name.to_string(),
+            state: "manual",
+            text: format!("{name} has to be installed from {page}"),
+            installed: None,
+            wanted: None,
+        },
+    }
+}
+
+fn card(engine: &Engine, pack: &CompiledPack, profile: &Profile) -> ProfileCard {
+    let sites = engine.sites(pack, profile);
+    ProfileCard {
+        icon: modifile_core::icon::data_url(&engine.paths, &profile.id()),
+        name: profile.name.clone(),
+        game: profile.game.clone(),
+        game_version: profile.game_version.clone(),
+        loader: profile.loader.clone(),
+        mods: profile.mods.iter().filter(|m| !m.id.repo.ends_with("-pack-files")).count(),
+        origin: origin_view(profile),
+        installed: engine.installed_anywhere(pack, profile),
+        has_server: sites.iter().any(|s| s.target.standalone),
+        client_mode: sites
+            .iter()
+            .find(|s| s.target.kind == TargetKind::Client)
+            .map(|s| if s.is_own() { "own" } else { "shared" }),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Games and profiles
+// ---------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "snake_case")]
+async fn list_games(state: State<'_, App>) -> Res<Vec<GameView>> {
+    let engine = state.engine.read().await;
+    let profiles = engine.all_profiles();
+    let mut out = Vec::new();
+    for pack in &engine.packs {
+        let mut cards = Vec::new();
+        for id in profiles.iter().filter(|p| p.game == pack.id()) {
+            if let Ok(profile) = Profile::load(&state.paths.profile_file(id)) {
+                cards.push(card(&engine, pack, &profile));
+            }
+        }
+        cards.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        // Looked up once per run: the catalogues change art on the scale of
+        // expansions, not of clicks, and this list is reloaded after every
+        // action.
+        let cached = state.art.lock().await.get(pack.id()).cloned();
+        let art = match cached {
+            Some(art) => art,
+            None => {
+                let art = engine.game_art(pack).await;
+                state.art.lock().await.insert(pack.id().to_string(), art.clone());
+                art
+            }
+        };
+        let rules = &pack.pack.versions;
+        let probe = Profile::new("", pack.id());
+        let targets = engine
+            .targets(pack, &probe)
+            .into_iter()
+            .map(|(t, root)| TargetView {
+                remembered: engine.roots.get(pack.id(), &t.id).is_some(),
+                root: root.map(|r| r.display().to_string()),
+                id: t.id.clone(),
+                name: t.name.clone(),
+                kind: kind_label(t.kind),
+                standalone: t.standalone,
+            })
+            .collect();
+        out.push(GameView {
+            id: pack.id().to_string(),
+            name: pack.pack.game.name.clone(),
+            description: pack.pack.game.description.clone(),
+            logo: art.logo,
+            icon: art.icon,
+            banner: art.banner,
+            badge: pack.pack.game.badge.clone(),
+            has_modpacks: pack.pack.search.modrinth
+                || pack.pack.search.thunderstore_community.is_some()
+                || pack.pack.search.curseforge_modpack_class_id.is_some(),
+            catalog: rules.catalog.clone(),
+            loaders: rules.loaders.clone(),
+            needs_game_version: rules.needs_game_version,
+            can_own_client: pack
+                .pack
+                .targets
+                .iter()
+                .any(|t| t.kind == TargetKind::Client && pack.can_own(t)),
+            server_target: pack
+                .pack
+                .targets
+                .iter()
+                .find(|t| t.standalone)
+                .map(|t| t.id.clone()),
+            instanced: pack.instancing().is_some(),
+            targets,
+            profiles: cards,
+        });
+    }
+    Ok(out)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn profile_view(state: State<'_, App>, game: String, name: String) -> Res<ProfileView> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    let id = profile.id();
+    let lock = Lock::load(&state.paths.lock_file(&id)).map_err(err)?;
+
+    let mut sites = Vec::new();
+    let mut can_play = false;
+    let mut play_note = String::new();
+    for site in engine.sites(pack, &profile) {
+        let shared_manifest = engine.manifest(pack.id(), &site.target.id).ok().flatten();
+        let files = if site.is_own() {
+            engine
+                .own_manifest(&id, &site.target.id)
+                .ok()
+                .flatten()
+                .map(|m| m.files.len())
+                .unwrap_or(0)
+        } else {
+            shared_manifest
+                .as_ref()
+                .filter(|m| m.active && m.profile == profile.name)
+                .map(|m| m.files.len())
+                .unwrap_or(0)
+        };
+        let occupied_by = shared_manifest
+            .as_ref()
+            .filter(|m| m.active && !site.is_own())
+            .map(|m| m.profile.clone());
+        let loader_root = if site.is_own() && site.target.kind == TargetKind::Client {
+            site.game_root.clone()
+        } else {
+            site.dir.clone()
+        };
+        let loader = loader_root.as_deref().and_then(|root| {
+            engine
+                .loader_state(pack, &profile, root)
+                .filter(|(def, _)| def.applies_to(&site.target.id))
+                .map(|(def, s)| loader_view(s, &def.name))
+        });
+        let server = site.target.standalone.then(|| {
+            let record = site
+                .dir
+                .as_deref()
+                .and_then(modifile_core::minecraft::ServerRecord::load);
+            let install = profile.install(&site.target.id);
+            ServerView {
+                set_up: record.is_some(),
+                matches_profile: record.as_ref().is_some_and(|r| {
+                    r.matches(
+                        profile.game_version.as_deref(),
+                        profile.loader.as_deref(),
+                        profile.loader_version.as_deref(),
+                    )
+                }),
+                game_version: record.as_ref().map(|r| r.game_version.clone()),
+                loader: record.as_ref().and_then(|r| r.loader.clone()),
+                loader_version: record.as_ref().and_then(|r| r.loader_version.clone()),
+                memory_mb: install
+                    .and_then(|i| i.memory_mb)
+                    .or(record.as_ref().map(|r| r.memory_mb))
+                    .unwrap_or(modifile_core::minecraft::DEFAULT_MEMORY_MB),
+                java: record.as_ref().map(|r| r.java.display().to_string()),
+                eula: site
+                    .dir
+                    .as_deref()
+                    .is_some_and(modifile_core::minecraft::eula_accepted),
+            }
+        });
+        let running = site
+            .dir
+            .as_deref()
+            .filter(|d| d.is_dir())
+            .and_then(|d| Engine::running(&site.target, d))
+            .map(|r| r.to_string());
+        let launcher_version = (site.target.kind == TargetKind::Client)
+            .then(|| engine.client_version_id(pack, &profile))
+            .flatten();
+        if site.target.kind == TargetKind::Client && pack.instancing().is_some() {
+            if lock.mods.is_empty() && !profile.mods.is_empty() {
+                play_note = "Download the mods first.".into();
+            } else if running.is_some() {
+                play_note = "The game is already running.".into();
+            } else {
+                can_play = true;
+            }
+        }
+        sites.push(SiteView {
+            target_id: site.target.id.clone(),
+            target_name: site.target.name.clone(),
+            kind: kind_label(site.target.kind),
+            mode: if site.is_own() { "own" } else { "shared" },
+            can_own: pack.can_own(&site.target),
+            standalone: site.target.standalone,
+            dir: site.dir.as_ref().map(|d| d.display().to_string()),
+            game_root: site.game_root.as_ref().map(|d| d.display().to_string()),
+            chosen: site.chosen,
+            files,
+            occupied_by,
+            loader,
+            server,
+            running,
+            launcher_version,
+        });
+    }
+    if pack.instancing().is_none() {
+        play_note = format!(
+            "{} reads mods from its own folder only, so start it yourself after installing.",
+            pack.pack.game.name
+        );
+    }
+
+    let mods: Vec<ModRow> = profile
+        .mods
+        .iter()
+        .filter(|m| !(m.manual && m.id.repo.ends_with("-pack-files")))
+        .map(|m| {
+            let locked = lock.get(&m.id);
+            ModRow {
+                id: m.id.to_string(),
+                source: m.id.kind.label(),
+                fallback_title: m.id.display(),
+                version: locked.map(|l| l.version.clone()),
+                pinned: m.pin.clone(),
+                upstream: locked.and_then(|l| l.upstream.clone()),
+                enabled: m.enabled,
+                side: side_of(pack, m),
+                from_pack: m.from_pack,
+                dependency: m.dependency,
+                required_by: m.required_by.iter().map(|r| r.to_string()).collect(),
+                trust: locked.map(|l| l.trust.level.short()),
+                trust_level: locked.map(|l| format!("{:?}", l.trust.level).to_lowercase()),
+                trust_note: locked
+                    .map(|l| l.trust.level.explain().to_string())
+                    .unwrap_or_default(),
+                downloaded: locked.is_some_and(|l| engine.store.contains(&l.sha256)),
+                size: locked.map(|l| l.size).unwrap_or(0),
+                manual: m.manual,
+                prerelease: m.prerelease,
+                web_url: m.id.web_url_in(pack.pack.search.thunderstore_community.as_deref()),
+            }
+        })
+        .collect();
+    let missing = mods.iter().filter(|m| m.enabled && !m.downloaded).count();
+
+    Ok(ProfileView {
+        icon: modifile_core::icon::data_url(&state.paths, &profile.id()),
+        game_name: pack.pack.game.name.clone(),
+        catalog: pack.pack.versions.catalog.clone(),
+        loaders: pack.pack.versions.loaders.clone(),
+        needs_game_version: pack.pack.versions.needs_game_version,
+        origin: origin_view(&profile),
+        server_target: pack
+            .pack
+            .targets
+            .iter()
+            .find(|t| t.standalone)
+            .map(|t| t.id.clone()),
+        orphans: profile
+            .orphaned_dependencies()
+            .iter()
+            .map(|i| i.to_string())
+            .collect(),
+        memory: engine.launch_memory(pack, &profile),
+        launch_args: profile.launch.args.clone(),
+        launchable: pack.pack.instance.is_some(),
+        name: profile.name.clone(),
+        game: profile.game.clone(),
+        game_version: profile.game_version.clone(),
+        loader: profile.loader.clone(),
+        loader_version: profile.loader_version.clone(),
+        sites,
+        mods,
+        can_play,
+        play_note,
+        missing,
+    })
+}
+
+/// Names and icons for a profile's mods. Slow the first time — it asks the
+/// indexes — so the window asks for it separately and fills names in.
+#[tauri::command(rename_all = "snake_case")]
+async fn profile_summaries(
+    state: State<'_, App>,
+    game: String,
+    name: String,
+) -> Res<BTreeMap<String, modifile_core::source::Summary>> {
+    let key = format!("{game}/{name}");
+    let profile = load_profile(&state.paths, &game, &name)?;
+    let cached = state.summaries.lock().await.get(&key).cloned();
+    if let Some(cached) = &cached {
+        if profile.mods.iter().all(|m| cached.contains_key(&m.id.to_string()) || m.manual) {
+            return Ok(cached.clone());
+        }
+    }
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let found = engine.summaries(pack, &profile).await;
+    state.summaries.lock().await.insert(key, found.clone());
+    Ok(found)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn create_profile(
+    state: State<'_, App>,
+    game: String,
+    name: String,
+    game_version: Option<String>,
+    loader: Option<String>,
+    loader_version: Option<String>,
+    client_mode: Option<String>,
+) -> Res<String> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let clean = modifile_core::engine::sanitize_name(name.trim());
+    if clean.is_empty() {
+        return Err("a profile needs a name".into());
+    }
+    if state.paths.profile_file(&pid(&game, &clean)).exists() {
+        return Err(format!("there is already a profile called `{clean}`"));
+    }
+    let mut profile = Profile::new(&clean, &game);
+    profile.game_version = game_version.filter(|v| !v.trim().is_empty());
+    profile.loader = loader.filter(|v| !v.trim().is_empty() && v != "vanilla");
+    profile.loader_version = loader_version.filter(|v| !v.trim().is_empty());
+    if let Some(mode) = client_mode.as_deref() {
+        if let Some(client) = pack
+            .pack
+            .targets
+            .iter()
+            .find(|t| t.kind == TargetKind::Client && pack.can_own(t))
+        {
+            let mode = if mode == "shared" {
+                InstallMode::Shared
+            } else {
+                InstallMode::Own
+            };
+            if Some(mode) != pack.default_install(client) {
+                profile.installs.entry(client.id.clone()).or_default().mode = mode;
+            }
+        }
+    }
+    save_profile(&state.paths, &profile)?;
+    Ok(clean)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn rename_profile(state: State<'_, App>, game: String, name: String, to: String) -> Res<String> {
+    let engine = state.engine.read().await;
+    let renamed = engine.rename_profile(&pid(&game, &name), &to).map_err(err)?;
+    Ok(renamed.name)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn delete_profile(app: AppHandle, state: State<'_, App>, game: String, name: String) -> Res<()> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let id = pid(&game, &name);
+    // Take it out of the game folder first, as the user would have had to.
+    for (target, _) in engine.targets(pack, &load_profile(&state.paths, &game, &name)?) {
+        if let Ok(Some(m)) = engine.manifest(&game, &target.id) {
+            if m.active && m.profile == name && m.instance.is_none() {
+                engine
+                    .undeploy(&game, &target.id, DeployOptions::default())
+                    .map_err(err)?;
+            }
+        }
+    }
+    engine.delete_profile(&id).map_err(err)?;
+    say(&app, "info", format!("Deleted {name}."));
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Versions and loaders
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct VersionItem {
+    id: String,
+    kind: String,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn game_versions(state: State<'_, App>, game: String) -> Res<Vec<VersionItem>> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    match pack.pack.versions.catalog.as_deref() {
+        Some("minecraft") => Ok(engine
+            .game_versions()
+            .await
+            .map_err(err)?
+            .into_iter()
+            .map(|v| VersionItem { id: v.id, kind: v.kind })
+            .collect()),
+        _ => Ok(Vec::new()),
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn loader_builds(
+    state: State<'_, App>,
+    game_version: String,
+    loader: String,
+) -> Res<Vec<modifile_core::minecraft::LoaderBuild>> {
+    let engine = state.engine.read().await;
+    let loader = modifile_core::minecraft::Loader::parse(Some(&loader)).map_err(err)?;
+    modifile_core::minecraft::loader_builds(engine.modrinth.http(), loader, &game_version)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn check_compat(
+    state: State<'_, App>,
+    game: String,
+    name: String,
+    game_version: Option<String>,
+    loader: Option<String>,
+) -> Res<Vec<modifile_core::resolve::Compat>> {
+    let profile = load_profile(&state.paths, &game, &name)?;
+    off_thread(state.engine.clone(), move |engine| async move {
+        let engine = engine.read().await;
+        let pack = pack_of(&engine, &game)?;
+        Ok(engine.check_compat(pack, &profile, game_version, loader).await)
+    })
+    .await
+}
+
+/// Change a profile's game version and loader. Mods without a build for the
+/// new combination are disabled; everything else moves to its new build on
+/// the next download.
+#[tauri::command(rename_all = "snake_case")]
+async fn apply_versions(
+    app: AppHandle,
+    state: State<'_, App>,
+    game: String,
+    name: String,
+    game_version: Option<String>,
+    loader: Option<String>,
+    loader_version: Option<String>,
+    compat: Vec<serde_json::Value>,
+) -> Res<Vec<String>> {
+    let engine = state.engine.read().await;
+    let mut profile = load_profile(&state.paths, &game, &name)?;
+    let compat: Vec<modifile_core::resolve::Compat> = compat
+        .into_iter()
+        .filter_map(|c| {
+            Some(modifile_core::resolve::Compat {
+                id: c.get("id")?.as_str()?.parse().ok()?,
+                version: None,
+                current: None,
+                ok: c.get("ok")?.as_bool()?,
+                note: String::new(),
+            })
+        })
+        .collect();
+    let disabled = engine.retarget(&mut profile, game_version, loader.filter(|l| l != "vanilla"), &compat);
+    profile.loader_version = loader_version.filter(|v| !v.is_empty());
+    save_profile(&state.paths, &profile)?;
+    say(
+        &app,
+        "info",
+        format!(
+            "{} is now {} {}{}",
+            profile.name,
+            profile.loader.clone().unwrap_or_else(|| "vanilla".into()),
+            profile.game_version.clone().unwrap_or_default(),
+            if disabled.is_empty() {
+                String::new()
+            } else {
+                format!(" — {} mod(s) switched off until they have a build", disabled.len())
+            }
+        ),
+    );
+    Ok(disabled.iter().map(|d| d.to_string()).collect())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn set_loader_version(state: State<'_, App>, game: String, name: String, version: Option<String>) -> Res<()> {
+    let mut profile = load_profile(&state.paths, &game, &name)?;
+    profile.loader_version = version.filter(|v| !v.is_empty());
+    save_profile(&state.paths, &profile)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn install_loader(app: AppHandle, state: State<'_, App>, game: String, name: String, target: String) -> Res<String> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    let site = engine
+        .site(pack, &profile, &target)
+        .ok_or("that target is not part of this profile")?;
+    let root = if site.is_own() && site.target.kind == TargetKind::Client {
+        site.game_root.clone()
+    } else {
+        site.dir.clone()
+    }
+    .ok_or("the game folder was not found — choose it on the game's page")?;
+    say(&app, "info", format!("Installing the loader for {}…", site.target.name));
+    let done = engine.install_loader(pack, &profile, &root).await.map_err(err)?;
+    say(&app, "good", format!("Installed {done}."));
+    Ok(done)
+}
+
+// ---------------------------------------------------------------------------
+// Mods
+// ---------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "snake_case")]
+async fn add_mod(
+    app: AppHandle,
+    state: State<'_, App>,
+    game: String,
+    name: String,
+    id: String,
+) -> Res<modifile_core::resolve::AddOutcome> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let mut profile = load_profile(&state.paths, &game, &name)?;
+    let id: ModId = id.parse().map_err(err)?;
+    let outcome = engine.add_mod(pack, &mut profile, id, true).await.map_err(err)?;
+    save_profile(&state.paths, &profile)?;
+    for added in &outcome.added {
+        say(
+            &app,
+            "good",
+            match &added.required_by {
+                Some(by) => format!("added {} {} (needed by {})", added.id.display(), added.version, by.display()),
+                None => format!("added {} {}", added.id.display(), added.version),
+            },
+        );
+    }
+    for (id, why) in &outcome.missing {
+        say(&app, "warn", format!("required library {} could not be added: {why}", id.display()));
+    }
+    Ok(outcome)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn add_file(app: AppHandle, state: State<'_, App>, game: String, name: String, path: String) -> Res<String> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let mut profile = load_profile(&state.paths, &game, &name)?;
+    let entry = engine
+        .import_file(pack, &mut profile, Path::new(&path), None)
+        .map_err(err)?;
+    apply_own(&app, &engine, &state.paths, &game, &name);
+    Ok(entry.id.display())
+}
+
+/// Remove a mod. Returns libraries nothing needs any more, to offer next.
+#[tauri::command(rename_all = "snake_case")]
+async fn remove_mods(app: AppHandle, state: State<'_, App>, game: String, name: String, ids: Vec<String>) -> Res<Vec<String>> {
+    let mut profile = load_profile(&state.paths, &game, &name)?;
+    for id in ids {
+        let id: ModId = id.parse().map_err(err)?;
+        profile.remove(&id);
+    }
+    save_profile(&state.paths, &profile)?;
+    let engine = state.engine.read().await;
+    apply_own(&app, &engine, &state.paths, &game, &name);
+    Ok(profile
+        .orphaned_dependencies()
+        .iter()
+        .map(|i| i.to_string())
+        .collect())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn set_enabled(app: AppHandle, state: State<'_, App>, game: String, name: String, ids: Vec<String>, enabled: bool) -> Res<()> {
+    let mut profile = load_profile(&state.paths, &game, &name)?;
+    for entry in &mut profile.mods {
+        if ids.contains(&entry.id.to_string()) {
+            entry.enabled = enabled;
+        }
+    }
+    save_profile(&state.paths, &profile)?;
+    let engine = state.engine.read().await;
+    apply_own(&app, &engine, &state.paths, &game, &name);
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn set_side(app: AppHandle, state: State<'_, App>, game: String, name: String, ids: Vec<String>, side: String) -> Res<()> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let of_kind = |kind: TargetKind| -> Vec<String> {
+        pack.pack
+            .targets
+            .iter()
+            .filter(|t| t.kind == kind)
+            .map(|t| t.id.clone())
+            .collect()
+    };
+    let targets = match side.as_str() {
+        "client" => Some(of_kind(TargetKind::Client)),
+        "server" => Some(of_kind(TargetKind::Server)),
+        _ => None,
+    };
+    let mut profile = load_profile(&state.paths, &game, &name)?;
+    for entry in &mut profile.mods {
+        if ids.contains(&entry.id.to_string()) {
+            entry.targets = targets.clone();
+        }
+    }
+    save_profile(&state.paths, &profile)?;
+    apply_own(&app, &engine, &state.paths, &game, &name);
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn set_pin(state: State<'_, App>, game: String, name: String, id: String, pin: Option<String>) -> Res<()> {
+    let mut profile = load_profile(&state.paths, &game, &name)?;
+    if let Some(entry) = profile.mods.iter_mut().find(|m| m.id.to_string() == id) {
+        entry.pin = pin.filter(|p| !p.is_empty());
+        // A chosen version is a different file than a pack's pinned one.
+        entry.file = None;
+    }
+    save_profile(&state.paths, &profile)
+}
+
+#[derive(Serialize)]
+struct VersionRow {
+    tag: String,
+    name: String,
+    published_at: String,
+    prerelease: bool,
+    installable: bool,
+    asset: Option<String>,
+    size: u64,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn mod_versions(state: State<'_, App>, game: String, name: String, id: String) -> Res<Vec<VersionRow>> {
+    let engine = state.engine.read().await;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    let id: ModId = id.parse().map_err(err)?;
+    Ok(engine
+        .versions(&profile, &id)
+        .await
+        .map_err(err)?
+        .into_iter()
+        .map(|v| VersionRow {
+            installable: v.asset.is_some(),
+            tag: v.tag,
+            name: v.name,
+            published_at: v.published_at,
+            prerelease: v.prerelease,
+            asset: v.asset,
+            size: v.size,
+        })
+        .collect())
+}
+
+#[derive(Serialize)]
+struct Outcome {
+    id: String,
+    from: Option<String>,
+    to: Option<String>,
+    /// new | updated | unchanged | held | manual | waiting | failed
+    kind: &'static str,
+    detail: String,
+}
+
+#[derive(Serialize)]
+struct SyncResult {
+    outcomes: Vec<Outcome>,
+    loader_update: Option<String>,
+}
+
+/// Lets the body of a sync keep reading `state.paths` as it did as a command.
+struct SyncPaths<'a> {
+    paths: &'a Paths,
+}
+
+/// Download what the profile asks for — or, with `update`, look for newer
+/// builds too — then carry the result into every folder it is installed in.
+#[tauri::command(rename_all = "snake_case")]
+async fn sync_profile(app: AppHandle, state: State<'_, App>, game: String, name: String, update: bool) -> Res<SyncResult> {
+    let paths = state.paths.clone();
+    let mode = if update { SyncMode::Everything } else { SyncMode::Missing };
+    off_thread(state.engine.clone(), move |engine| async move {
+        let engine = engine.read().await;
+        sync_work(&app, &engine, &paths, &game, &name, mode).await
+    })
+    .await
+}
+
+/// What a sync is allowed to move.
+enum SyncMode {
+    /// Only fetch what is not downloaded yet.
+    Missing,
+    /// Take the newest build of every mod not held.
+    Everything,
+    /// Take the newest build of these mods only.
+    Only(Vec<ModId>),
+}
+
+#[derive(Serialize)]
+struct UpdateRow {
+    id: String,
+    current: Option<String>,
+    latest: String,
+    published_at: String,
+    held: bool,
+    prerelease: bool,
+}
+
+/// What could be updated, without changing anything.
+#[tauri::command(rename_all = "snake_case")]
+async fn check_updates(state: State<'_, App>, game: String, name: String) -> Res<Vec<UpdateRow>> {
+    let profile = load_profile(&state.paths, &game, &name)?;
+    off_thread(state.engine.clone(), move |engine| async move {
+        let engine = engine.read().await;
+        let pack = pack_of(&engine, &game)?;
+        Ok(engine
+            .check_updates(pack, &profile)
+            .await
+            .into_iter()
+            .map(|a| UpdateRow {
+                id: a.id.to_string(),
+                current: a.current,
+                latest: a.latest,
+                published_at: a.published_at,
+                held: a.held,
+                prerelease: a.prerelease,
+            })
+            .collect())
+    })
+    .await
+}
+
+/// Update the mods the user ticked, and only those. A held mod that was
+/// ticked is moved to its newer build and stays held there.
+#[tauri::command(rename_all = "snake_case")]
+async fn apply_updates(
+    app: AppHandle,
+    state: State<'_, App>,
+    game: String,
+    name: String,
+    ids: Vec<String>,
+    held: Vec<(String, String)>,
+) -> Res<SyncResult> {
+    let mut profile = load_profile(&state.paths, &game, &name)?;
+    for (id, version) in &held {
+        if let Some(entry) = profile.mods.iter_mut().find(|m| &m.id.to_string() == id) {
+            entry.pin = Some(version.clone());
+            entry.file = None;
+        }
+    }
+    save_profile(&state.paths, &profile)?;
+    let ids: Vec<ModId> = ids
+        .iter()
+        .chain(held.iter().map(|(id, _)| id))
+        .filter_map(|id| id.parse().ok())
+        .collect();
+    let paths = state.paths.clone();
+    off_thread(state.engine.clone(), move |engine| async move {
+        let engine = engine.read().await;
+        sync_work(&app, &engine, &paths, &game, &name, SyncMode::Only(ids)).await
+    })
+    .await
+}
+
+async fn sync_work(app: &AppHandle, engine: &Engine, paths: &Paths, game: &str, name: &str, mode: SyncMode) -> Res<SyncResult> {
+    let app = app.clone();
+    let state = SyncPaths { paths };
+    let pack = pack_of(engine, game)?;
+    let profile = load_profile(state.paths, game, name)?;
+    let lock_path = state.paths.lock_file(&profile.id());
+    let previous = Lock::load(&lock_path).map_err(err)?;
+    let update = matches!(mode, SyncMode::Everything);
+    say(
+        &app,
+        "info",
+        match &mode {
+            SyncMode::Missing => format!("Downloading {name}…"),
+            SyncMode::Everything => format!("Updating {name}…"),
+            SyncMode::Only(ids) => format!("Updating {} mod(s) in {name}…", ids.len()),
+        },
+    );
+
+    let key = format!("{game}/{name}");
+    let total = profile.mods.iter().filter(|m| m.enabled).count();
+    let report = tracked(&app, key.clone(), total);
+    let (lock, failures) = match &mode {
+        SyncMode::Everything => engine.sync(pack, &profile, &previous, Some(report)).await,
+        SyncMode::Missing => engine.download(pack, &profile, &previous, Some(report)).await,
+        SyncMode::Only(ids) => {
+            engine
+                .update_selected(pack, &profile, &previous, ids, Some(report))
+                .await
+        }
+    }
+    .map_err(err)?;
+    lock.save(&lock_path).map_err(err)?;
+    // The downloads are done; what follows is putting files in place.
+    let _ = app.emit(
+        "progress",
+        serde_json::json!({ "key": key, "done": total, "total": total, "label": "Installing…" }),
+    );
+
+    let options = DeployOptions::default();
+    let applied = engine
+        .reapply_if_active(pack, &profile, &lock, options)
+        .into_iter()
+        .chain(engine.sync_own_sites(pack, &profile, &lock, options));
+    for (target, result) in applied {
+        match result {
+            Ok((_, report)) => say(
+                &app,
+                "good",
+                format!("{}: up to date ({} file(s) placed, {} removed)", target.name, report.linked, report.removed),
+            ),
+            Err(e) => say(&app, "error", format!("{}: {e}", target.name)),
+        }
+    }
+    let _ = engine.refresh_launcher_profile(pack, &profile);
+    if let Ok((n, bytes)) = engine.gc() {
+        if n > 0 {
+            say(&app, "info", format!("cleared {n} superseded download(s), {}", modifile_core::format_bytes(bytes)));
+        }
+    }
+
+    let mut outcomes: Vec<Outcome> = lock
+        .mods
+        .iter()
+        .filter(|now| !failures.iter().any(|f| !f.waiting && f.id == now.id))
+        .map(|now| {
+            let before = previous.get(&now.id).map(|l| l.version.clone());
+            let pinned = profile.find(&now.id).is_some_and(|e| e.pin.is_some() && !e.manual);
+            let kind = match (&now.upstream, pinned, &before) {
+                (Some(_), true, _) => "held",
+                (_, _, None) => "new",
+                (_, _, Some(v)) if v != &now.version => "updated",
+                _ => "unchanged",
+            };
+            Outcome {
+                id: now.id.to_string(),
+                from: if kind == "held" { Some(now.version.clone()) } else { before },
+                to: if kind == "held" { now.upstream.clone() } else { Some(now.version.clone()) },
+                kind,
+                detail: String::new(),
+            }
+        })
+        .collect();
+    outcomes.extend(failures.iter().map(|f| Outcome {
+        id: f.id.to_string(),
+        from: previous.get(&f.id).map(|l| l.version.clone()),
+        to: None,
+        kind: if f.waiting { "waiting" } else { "failed" },
+        detail: f.message.clone(),
+    }));
+    let loader_update = if update {
+        engine
+            .loader_update(pack, &profile)
+            .await
+            .ok()
+            .flatten()
+            .map(|u| format!("{} {}", u.name, u.newest))
+    } else {
+        None
+    };
+    let failed = outcomes.iter().filter(|o| o.kind == "failed").count();
+    say(
+        &app,
+        if failed > 0 { "warn" } else { "good" },
+        format!("{name}: done{}", if failed > 0 { format!(", {failed} failed") } else { String::new() }),
+    );
+    Ok(SyncResult { outcomes, loader_update })
+}
+
+// ---------------------------------------------------------------------------
+// Installing: game folders, own folders, servers, Play
+// ---------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "snake_case")]
+async fn activate(app: AppHandle, state: State<'_, App>, game: String, name: String, force: bool) -> Res<()> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    let lock = Lock::load(&state.paths.lock_file(&profile.id())).map_err(err)?;
+    let options = DeployOptions { force, assume_stopped: false };
+    for site in engine.sites(pack, &profile) {
+        if site.is_own() {
+            if site.target.standalone {
+                continue;
+            }
+            let (_, report) = engine.deploy_own(pack, &profile, &lock, &site, options).map_err(err)?;
+            say(&app, "good", format!("{}: {} file(s) in its own folder", site.target.name, report.linked));
+            continue;
+        }
+        let Some(root) = site.dir.clone() else {
+            say(&app, "warn", format!("{}: folder not found, skipped", site.target.name));
+            continue;
+        };
+        let plan = engine.plan(pack, &profile, &lock, &site.target, &root).map_err(err)?;
+        let report = engine
+            .deploy(pack, &site.target, &plan, &profile.id(), options)
+            .map_err(err)?;
+        say(&app, "good", format!("{}: {} file(s) installed", site.target.name, report.linked));
+        for (rel, why) in &report.skipped {
+            say(&app, "warn", format!("  skipped {}: {why}", rel.display()));
+        }
+    }
+    let _ = engine.refresh_launcher_profile(pack, &profile);
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn deactivate(app: AppHandle, state: State<'_, App>, game: String, name: String) -> Res<()> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    for site in engine.sites(pack, &profile) {
+        if site.is_own() {
+            continue;
+        }
+        if let Ok(Some(m)) = engine.manifest(&game, &site.target.id) {
+            if m.active && m.profile == name {
+                let report = engine
+                    .undeploy(&game, &site.target.id, DeployOptions::default())
+                    .map_err(err)?;
+                say(&app, "info", format!("{}: {} file(s) removed", site.target.name, report.removed));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn set_install_mode(app: AppHandle, state: State<'_, App>, game: String, name: String, target: String, mode: String) -> Res<()> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let mut profile = load_profile(&state.paths, &game, &name)?;
+    let mode = if mode == "own" { InstallMode::Own } else { InstallMode::Shared };
+    engine
+        .set_install_mode(pack, &mut profile, &target, mode, None, DeployOptions::default())
+        .map_err(err)?;
+    // Moved into a folder of its own: put the mods there now, not later.
+    apply_own(&app, &engine, &state.paths, &game, &name);
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn play(app: AppHandle, state: State<'_, App>, game: String, name: String) -> Res<String> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    let site = engine
+        .sites(pack, &profile)
+        .into_iter()
+        .find(|s| s.target.kind == TargetKind::Client)
+        .ok_or("this game has no client")?;
+    let root = site
+        .game_root
+        .clone()
+        .or(site.dir.clone())
+        .ok_or("the game folder was not found")?;
+    // A doorstop game plays from an instance through the shared manifest.
+    if !site.is_own() && pack.instancing().is_some() {
+        let lock = Lock::load(&state.paths.lock_file(&profile.id())).map_err(err)?;
+        let plan = engine
+            .plan_instanced(pack, &profile, &lock, &site.target, &root)
+            .map_err(err)?;
+        engine
+            .deploy(pack, &site.target, &plan, &profile.id(), DeployOptions::default())
+            .map_err(err)?;
+    }
+    let method = engine.play(pack, &profile, &site.target, &root).map_err(err)?;
+    let how = method.describe();
+    say(&app, "good", format!("Starting {}: {how}", profile.name));
+    Ok(how)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn java_info(state: State<'_, App>, game: String, name: String) -> Res<modifile_core::install::JavaChoice> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    let target = pack.pack.targets.iter().find(|t| t.standalone).map(|t| t.id.clone());
+    engine.java_for(pack, &profile, target.as_deref()).await.map_err(err)
+}
+
+/// A sensible place to suggest for a new server: a folder in Documents named
+/// after the profile, so it is somewhere a person will find it again.
+#[tauri::command(rename_all = "snake_case")]
+fn suggest_server_dir(name: String) -> String {
+    let base = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let docs = base.join("Documents");
+    let root = if docs.is_dir() { docs } else { base };
+    root.join("Minecraft Servers")
+        .join(modifile_core::engine::sanitize_name(&name))
+        .display()
+        .to_string()
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn setup_server(
+    app: AppHandle,
+    state: State<'_, App>,
+    game: String,
+    name: String,
+    dir: String,
+    memory_mb: Option<u32>,
+    accept_eula: bool,
+    java: Option<String>,
+) -> Res<()> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let mut profile = load_profile(&state.paths, &game, &name)?;
+    let target = pack
+        .pack
+        .targets
+        .iter()
+        .find(|t| t.standalone)
+        .map(|t| t.id.clone())
+        .ok_or("this game has no server Modifile can build")?;
+    let record = engine
+        .setup_server(
+            pack,
+            &mut profile,
+            &target,
+            PathBuf::from(dir.trim()),
+            modifile_core::install::ServerOptions {
+                memory_mb,
+                accept_eula,
+                java: java.filter(|j| !j.trim().is_empty()).map(PathBuf::from),
+            },
+            Some(reporter(&app)),
+        )
+        .await
+        .map_err(err)?;
+    say(
+        &app,
+        "good",
+        format!(
+            "Server ready: Minecraft {}{}",
+            record.game_version,
+            record
+                .loader
+                .map(|l| format!(" with {l} {}", record.loader_version.unwrap_or_default()))
+                .unwrap_or_default()
+        ),
+    );
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn server_settings(
+    state: State<'_, App>,
+    game: String,
+    name: String,
+    memory_mb: Option<u32>,
+    accept_eula: Option<bool>,
+) -> Res<()> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let mut profile = load_profile(&state.paths, &game, &name)?;
+    let target = pack
+        .pack
+        .targets
+        .iter()
+        .find(|t| t.standalone)
+        .map(|t| t.id.clone())
+        .ok_or("no server")?;
+    if let Some(mem) = memory_mb {
+        profile.installs.entry(target.clone()).or_default().memory_mb = Some(mem);
+        save_profile(&state.paths, &profile)?;
+        engine.rewrite_server_scripts(&profile, &target).map_err(err)?;
+    }
+    if accept_eula == Some(true) {
+        let dir = profile
+            .install(&target)
+            .and_then(|i| i.dir.clone())
+            .ok_or("this server has no folder")?;
+        modifile_core::minecraft::accept_eula(&dir).map_err(err)?;
+    }
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn start_server(app: AppHandle, state: State<'_, App>, game: String, name: String) -> Res<()> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    let site = engine
+        .sites(pack, &profile)
+        .into_iter()
+        .find(|s| s.target.standalone)
+        .ok_or("this profile has no server yet")?;
+    let dir = site.dir.ok_or("this server has no folder")?;
+    // The mods go in first, so the server never starts on a stale set.
+    let lock = Lock::load(&state.paths.lock_file(&profile.id())).map_err(err)?;
+    let site = engine.site(pack, &profile, &site.target.id).ok_or("no server")?;
+    engine
+        .deploy_own(pack, &profile, &lock, &site, DeployOptions::default())
+        .map_err(err)?;
+    modifile_core::minecraft::start_server(&dir).map_err(err)?;
+    say(&app, "good", format!("Started the {name} server in its own window."));
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn forget_server(state: State<'_, App>, game: String, name: String) -> Res<()> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let mut profile = load_profile(&state.paths, &game, &name)?;
+    let target = pack
+        .pack
+        .targets
+        .iter()
+        .find(|t| t.standalone)
+        .map(|t| t.id.clone())
+        .ok_or("no server")?;
+    engine
+        .forget_site(pack, &mut profile, &target, DeployOptions::default())
+        .map_err(err)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn set_game_folder(state: State<'_, App>, game: String, target: String, path: Option<String>) -> Res<()> {
+    let mut engine = state.engine.write().await;
+    match path.filter(|p| !p.trim().is_empty()) {
+        Some(p) => engine.set_root(&game, &target, PathBuf::from(p)).map_err(err),
+        None => engine.clear_root(&game, &target).map_err(err),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Finding mods and packs
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct Hit {
+    id: String,
+    source: &'static str,
+    title: String,
+    description: String,
+    popularity: String,
+    license: Option<String>,
+    source_url: Option<String>,
+    installable: Option<bool>,
+    icon_url: Option<String>,
+    author: Option<String>,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn search(
+    state: State<'_, App>,
+    game: String,
+    query: String,
+    packs: bool,
+    game_version: Option<String>,
+    loader: Option<String>,
+) -> Res<Vec<Hit>> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let hits = if packs {
+        engine.search_modpacks(pack, &query).await
+    } else {
+        let filter = modifile_core::source::modrinth::VersionFilter { game_version, loader };
+        engine.search(pack, &query, &filter, true).await
+    }
+    .map_err(err)?;
+    Ok(hits
+        .into_iter()
+        .map(|h| Hit {
+            popularity: h.popularity(),
+            title: h.label(),
+            id: h.id.to_string(),
+            source: h.id.kind.label(),
+            description: h.description,
+            license: h.license,
+            source_url: h.source_url,
+            installable: h.installable,
+            icon_url: h.icon_url,
+            author: h.author,
+        })
+        .collect())
+}
+
+#[derive(Serialize)]
+struct DetailsView {
+    title: String,
+    summary: String,
+    body: Option<String>,
+    icon_url: Option<String>,
+    gallery: Vec<String>,
+    authors: Vec<String>,
+    downloads: u64,
+    source_url: Option<String>,
+    web_url: String,
+    license: Option<String>,
+    is_pack: bool,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn mod_details(state: State<'_, App>, game: String, id: String) -> Res<DetailsView> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let id: ModId = id.parse().map_err(err)?;
+    let d = engine.details(pack, &id).await.map_err(err)?;
+    Ok(DetailsView {
+        title: d.title,
+        summary: d.summary,
+        body: d.body,
+        icon_url: d.icon_url,
+        gallery: d.gallery,
+        authors: d.authors,
+        downloads: d.downloads,
+        source_url: d.source_url,
+        web_url: d.web_url,
+        license: d.license,
+        is_pack: d.is_pack,
+    })
+}
+
+#[derive(Serialize)]
+struct ImportResult {
+    game: String,
+    profile: String,
+    notes: Vec<String>,
+    skipped: Vec<(String, String)>,
+    mods: usize,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn import_modpack(app: AppHandle, state: State<'_, App>, game: Option<String>, source: String) -> Res<ImportResult> {
+    let engine = state.engine.read().await;
+    let report = engine
+        .import_modpack(ModpackSource::parse(&source), None, game.as_deref(), Some(reporter(&app)))
+        .await
+        .map_err(err)?;
+    say(&app, "good", format!("Imported {} as {}", report.pack, report.profile));
+    Ok(ImportResult {
+        game: report.game,
+        profile: report.profile,
+        notes: report.notes,
+        skipped: report.skipped,
+        mods: report.mods,
+    })
+}
+
+/// Open a Modifile `.mfpack` as a new profile. `latest` takes the newest build
+/// of every mod instead of the versions the pack names.
+#[tauri::command(rename_all = "snake_case")]
+async fn import_mfpack(app: AppHandle, state: State<'_, App>, path: String, latest: bool) -> Res<ImportResult> {
+    let engine = state.engine.read().await;
+    let bundle = engine.read_shared(Path::new(&path)).map_err(err)?;
+    let mods = bundle.mods.len();
+    let game = bundle.game.clone();
+    let profile = engine.import_profile(&bundle, None, !latest).map_err(err)?;
+    say(&app, "good", format!("Opened {} as {profile} ({mods} mods)", bundle.name));
+    Ok(ImportResult {
+        game,
+        profile,
+        notes: Vec::new(),
+        skipped: Vec::new(),
+        mods,
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn pack_update_check(state: State<'_, App>, game: String, name: String) -> Res<Option<String>> {
+    let engine = state.engine.read().await;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    let Some(origin) = &profile.origin else {
+        return Ok(None);
+    };
+    engine.pack_update_available(origin).await.map_err(err)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn pack_update_preview(
+    app: AppHandle,
+    state: State<'_, App>,
+    game: String,
+    name: String,
+    source: Option<String>,
+) -> Res<modifile_core::packupdate::PackUpdate> {
+    let engine = state.engine.read().await;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    let update = engine
+        .preview_pack_update(
+            &profile,
+            source.filter(|s| !s.trim().is_empty()).map(|s| ModpackSource::parse(&s)),
+            Some(reporter(&app)),
+        )
+        .await
+        .map_err(err)?;
+    state
+        .pending_updates
+        .lock()
+        .await
+        .insert(format!("{game}/{name}"), update.clone());
+    Ok(update)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn pack_update_apply(app: AppHandle, state: State<'_, App>, game: String, name: String) -> Res<()> {
+    let update = state
+        .pending_updates
+        .lock()
+        .await
+        .remove(&format!("{game}/{name}"))
+        .ok_or("read the update again first")?;
+    let engine = state.engine.read().await;
+    let mut profile = load_profile(&state.paths, &game, &name)?;
+    let to = update.to_version.clone();
+    engine.apply_pack_update(&mut profile, update).map_err(err)?;
+    state.summaries.lock().await.remove(&format!("{game}/{name}"));
+    // Mods the pack dropped come out of an own folder straight away; the new
+    // ones arrive with the download the window starts next.
+    apply_own(&app, &engine, &state.paths, &game, &name);
+    say(&app, "good", format!("{name} is now on {to}."));
+    Ok(())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn export_pack(state: State<'_, App>, game: String, name: String, path: String, include_configs: bool) -> Res<()> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    engine
+        .export_mfpack(pack, &profile, include_configs, String::new(), Path::new(&path))
+        .map(|_| ())
+        .map_err(err)
+}
+
+// ---------------------------------------------------------------------------
+// Settings files (configs)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct ConfigFile {
+    target: String,
+    rel: String,
+}
+
+const MAX_CONFIG: u64 = 2 * 1024 * 1024;
+
+/// Where one target's settings live for this profile: in its own folder, or
+/// the copy the profile keeps for a shared game folder.
+fn config_roots(engine: &Engine, pack: &CompiledPack, profile: &Profile, target: &str) -> Option<(bool, Vec<(String, PathBuf)>)> {
+    let site = engine.site(pack, profile, target)?;
+    if site.is_own() {
+        let dir = site.dir?;
+        Some((true, pack.state_dirs(&site.target, &dir)))
+    } else {
+        Some((false, engine.config_dirs(pack, &profile.id(), &site.target)))
+    }
+}
+
+fn walk(dir: &Path, base: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            walk(&path, base, out);
+        } else if let Ok(rel) = path.strip_prefix(base) {
+            out.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn config_files(state: State<'_, App>, game: String, name: String) -> Res<Vec<ConfigFile>> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    let mut out = Vec::new();
+    for site in engine.sites(pack, &profile) {
+        let Some((_, roots)) = config_roots(&engine, pack, &profile, &site.target.id) else { continue };
+        for (logical, dir) in roots {
+            let mut files = Vec::new();
+            walk(&dir, &dir, &mut files);
+            let prefix = pack
+                .paths_for(&site.target)
+                .get(&logical)
+                .cloned()
+                .unwrap_or(logical.clone());
+            for f in files {
+                out.push(ConfigFile {
+                    target: site.target.id.clone(),
+                    rel: format!("{prefix}/{f}"),
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.rel.cmp(&b.rel));
+    Ok(out)
+}
+
+fn config_file_path(engine: &Engine, pack: &CompiledPack, profile: &Profile, target: &str, rel: &str) -> Res<PathBuf> {
+    let (_, roots) = config_roots(engine, pack, profile, target).ok_or("no such target")?;
+    let site = engine.site(pack, profile, target).ok_or("no such target")?;
+    let map = pack.paths_for(&site.target);
+    for (logical, dir) in roots {
+        let prefix = map.get(&logical).cloned().unwrap_or(logical);
+        if let Some(rest) = rel.strip_prefix(&format!("{prefix}/")) {
+            if rest.split('/').any(|p| p == ".." || p.is_empty()) {
+                return Err("bad path".into());
+            }
+            return Ok(dir.join(rest));
+        }
+    }
+    Err("that file is not one of this profile's settings".into())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn read_config(state: State<'_, App>, game: String, name: String, target: String, rel: String) -> Res<String> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    let path = config_file_path(&engine, pack, &profile, &target, &rel)?;
+    if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > MAX_CONFIG {
+        return Err("this file is too large to edit here — open its folder instead".into());
+    }
+    let bytes = std::fs::read(&path).map_err(err)?;
+    String::from_utf8(bytes).map_err(|_| "this file is not text".into())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn write_config(state: State<'_, App>, game: String, name: String, target: String, rel: String, text: String) -> Res<()> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    let path = config_file_path(&engine, pack, &profile, &target, &rel)?;
+    modifile_core::paths::write_atomic(&path, text.as_bytes()).map_err(err)?;
+    // A shared install keeps the profile's copy; carry the edit into the game
+    // folder too when this profile is the one installed there.
+    if let Some(site) = engine.site(pack, &profile, &target).filter(|s| !s.is_own()) {
+        if let Some(root) = site.dir {
+            let active = engine
+                .manifest(&game, &target)
+                .ok()
+                .flatten()
+                .is_some_and(|m| m.active && m.profile == name);
+            if active {
+                let live = root.join(&rel);
+                if let Some(parent) = live.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                modifile_core::paths::write_atomic(&live, text.as_bytes()).map_err(err)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// App settings
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct SettingsView {
+    github_token: bool,
+    curseforge_key: bool,
+    allow_no_source: bool,
+    curseforge_direct: bool,
+    store_bytes: String,
+    data_dir: String,
+    version: String,
+    update_checks: bool,
+    auto_update: bool,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn settings(state: State<'_, App>) -> Res<SettingsView> {
+    let engine = state.engine.read().await;
+    let store_bytes = engine
+        .storage()
+        .map(|r| modifile_core::format_bytes(r.total_bytes()))
+        .unwrap_or_default();
+    Ok(SettingsView {
+        github_token: engine.github.http().has_token(),
+        curseforge_key: engine.has_curseforge_key(),
+        allow_no_source: engine.allows_no_source(),
+        curseforge_direct: engine.curseforge_direct(),
+        store_bytes,
+        data_dir: state.paths.home.display().to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        update_checks: engine.checks_for_updates(),
+        auto_update: engine.auto_updates(),
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn set_setting(state: State<'_, App>, key: String, value: String) -> Res<()> {
+    let mut engine = state.engine.write().await;
+    match key.as_str() {
+        "github_token" => engine.set_token(&value),
+        "curseforge_key" => engine.set_curseforge_key(&value),
+        "allow_no_source" => engine.set_allow_no_source(value == "true"),
+        "curseforge_direct" => engine.set_curseforge_direct(value == "true"),
+        "update_checks" => engine.set_update_checks(value == "true"),
+        "auto_update" => engine.set_auto_update(value == "true"),
+        other => return Err(format!("unknown setting `{other}`")),
+    }
+    .map_err(err)
+}
+
+/// Change how this profile's game is started. `memory_mb: None` goes back to
+/// the pack's recommendation or the suggestion; empty `args` clears them.
+/// Minecraft's launcher entry is rewritten straight away, so the launcher
+/// agrees even when the game is started from there.
+#[tauri::command(rename_all = "snake_case")]
+async fn set_launch_options(
+    state: State<'_, App>,
+    game: String,
+    name: String,
+    memory_mb: Option<u32>,
+    args: Option<String>,
+) -> Res<()> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let id = pid(&game, &name);
+    let file = state.paths.profile_file(&id);
+    let mut profile = Profile::load(&file).map_err(err)?;
+    profile.launch.memory_mb = memory_mb.filter(|mb| *mb > 0);
+    profile.launch.args = args.map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
+    profile.save(&file).map_err(err)?;
+    if Engine::is_minecraft(pack) {
+        // Nothing to update until the loader is installed; Play writes it then.
+        let _ = engine.refresh_launcher_profile(pack, &profile);
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct AppUpdate {
+    version: String,
+    published_at: String,
+    size: u64,
+    web_url: String,
+}
+
+/// Is a newer Modifile published? Nothing is downloaded.
+#[tauri::command(rename_all = "snake_case")]
+async fn app_update_check(state: State<'_, App>) -> Res<Option<AppUpdate>> {
+    off_thread(state.engine.clone(), |engine| async move {
+        let engine = engine.read().await;
+        Ok(engine.check_for_update().await.map_err(err)?.map(|a| AppUpdate {
+            size: a.size(),
+            version: a.version,
+            published_at: a.published_at,
+            web_url: a.web_url,
+        }))
+    })
+    .await
+}
+
+/// Download, verify and swap in the newest Modifile. The running window keeps
+/// going on the old code until it is restarted.
+#[tauri::command(rename_all = "snake_case")]
+async fn app_update_install(state: State<'_, App>) -> Res<String> {
+    off_thread(state.engine.clone(), |engine| async move {
+        let engine = engine.read().await;
+        let Some(available) = engine.check_for_update().await.map_err(err)? else {
+            return Err("Nothing newer has been published.".to_string());
+        };
+        engine.install_update(&available).await.map_err(err)?;
+        Ok(available.version)
+    })
+    .await
+}
+
+/// Start the (now updated) program again and close this one.
+#[tauri::command]
+fn relaunch(app: AppHandle) -> Res<()> {
+    let exe = rescue::relaunch_target().map_err(|e| e.to_string())?;
+    std::process::Command::new(exe)
+        .spawn()
+        .map_err(|e| format!("could not restart Modifile: {e}"))?;
+    app.exit(0);
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct LaunchInfo {
+    /// What Play will start, in words; `None` when nothing is known.
+    how: Option<String>,
+    /// The user's own command for this game, when they set one.
+    command: Option<String>,
+    /// Minecraft's launcher opens on whichever game it showed last, so Play
+    /// has to say which tab and profile to pick.
+    minecraft: bool,
+}
+
+/// How Play starts this game, and the user's own command if they set one.
+#[tauri::command(rename_all = "snake_case")]
+async fn launch_info(state: State<'_, App>, game: String) -> Res<LaunchInfo> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let probe = Profile::new("", &game);
+    let how = engine
+        .targets(pack, &probe)
+        .into_iter()
+        .find(|(t, _)| t.kind == TargetKind::Client)
+        .and_then(|(t, root)| {
+            let root = root.unwrap_or_default();
+            engine.launch_method(pack, &t, &root)
+        })
+        .map(|m| m.describe());
+    Ok(LaunchInfo {
+        how,
+        command: engine.launch_settings().get(&game).map(str::to_string),
+        minecraft: Engine::is_minecraft(pack),
+    })
+}
+
+/// Set, or with an empty value clear, the user's own command for starting a
+/// game. A user setting only — never something a pack can supply.
+#[tauri::command(rename_all = "snake_case")]
+async fn set_launch_command(state: State<'_, App>, game: String, command: Option<String>) -> Res<()> {
+    let engine = state.engine.read().await;
+    engine
+        .set_launch_command(&game, command.as_deref().map(str::trim).filter(|c| !c.is_empty()))
+        .map_err(err)
+}
+
+/// Give a profile its own picture from an image file, or with no path take
+/// it away. Saved as a `.mfpack` it travels inside the pack.
+#[tauri::command(rename_all = "snake_case")]
+async fn set_profile_icon(state: State<'_, App>, game: String, name: String, path: Option<String>) -> Res<()> {
+    let id = pid(&game, &name);
+    match path.filter(|p| !p.trim().is_empty()) {
+        Some(p) => modifile_core::icon::set_from_file(&state.paths, &id, Path::new(&p)).map_err(err),
+        None => {
+            modifile_core::icon::clear(&state.paths, &id);
+            Ok(())
+        }
+    }
+}
+
+/// Show a folder in the system's file manager: a profile's own folder, a
+/// server, the data folder. Only an existing directory is opened — never a
+/// file, which the system would try to run.
+#[tauri::command(rename_all = "snake_case")]
+fn open_folder(path: String) -> Res<()> {
+    let dir = PathBuf::from(path.trim());
+    if !dir.is_dir() {
+        return Err(format!("{} does not exist yet", dir.display()));
+    }
+    tauri_plugin_opener::open_path(&dir, None::<&str>).map_err(err)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn clean_downloads(state: State<'_, App>) -> Res<String> {
+    let engine = state.engine.read().await;
+    let (n, bytes) = engine.gc().map_err(err)?;
+    Ok(format!("{n} download(s), {}", modifile_core::format_bytes(bytes)))
+}
+
+fn main() {
+    let paths = Paths::discover().unwrap_or_else(|_| Paths::rooted("."));
+    let _ = paths.ensure();
+    // Before anything can fail: a crash must still leave a way to update, and
+    // the window must have a webview to draw in.
+    rescue::install_panic_hook(&paths);
+    rescue::ensure_webview(&paths);
+    let _ = modifile_core::install_bundled_packs(&paths);
+    let engine = Engine::open(paths.clone(), load_token(&paths)).expect("opening Modifile's data folder");
+    engine.tidy_after_update();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(App {
+            paths,
+            engine: Arc::new(RwLock::new(engine)),
+            summaries: Mutex::new(HashMap::new()),
+            pending_updates: Mutex::new(HashMap::new()),
+            art: Mutex::new(HashMap::new()),
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_games,
+            profile_view,
+            profile_summaries,
+            create_profile,
+            rename_profile,
+            delete_profile,
+            game_versions,
+            loader_builds,
+            check_compat,
+            apply_versions,
+            set_loader_version,
+            install_loader,
+            add_mod,
+            add_file,
+            remove_mods,
+            set_enabled,
+            set_side,
+            set_pin,
+            mod_versions,
+            sync_profile,
+            check_updates,
+            apply_updates,
+            activate,
+            deactivate,
+            set_install_mode,
+            play,
+            java_info,
+            suggest_server_dir,
+            setup_server,
+            server_settings,
+            start_server,
+            forget_server,
+            set_game_folder,
+            search,
+            mod_details,
+            import_modpack,
+            import_mfpack,
+            pack_update_check,
+            pack_update_preview,
+            pack_update_apply,
+            export_pack,
+            config_files,
+            read_config,
+            write_config,
+            settings,
+            set_setting,
+            clean_downloads,
+            open_folder,
+            set_profile_icon,
+            launch_info,
+            set_launch_command,
+            set_launch_options,
+            app_update_check,
+            app_update_install,
+            relaunch,
+        ])
+        .run(tauri::generate_context!())
+        .expect("running Modifile");
+}

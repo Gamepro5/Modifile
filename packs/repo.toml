@@ -11,6 +11,8 @@ unless the author publishes build attestations. Many do publish their source on
 GitHub, and Thunderstore carries that link, so the trust ladder can usually say
 where the code is even when it cannot check the binary against it."""
 maintainers = ["bundled"]
+# Steam's store art is used first (larger); Discord's catalogue is the fallback.
+discord = "1344368447928401961"
 
 # Without BepInEx the game never reads BepInEx/plugins at all, and mods install
 # perfectly while doing nothing. Installing it is extracting one archive over

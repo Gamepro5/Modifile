@@ -53,12 +53,20 @@ pub struct Bundle {
     /// different BepInEx releases the moment one ships between installs.
     #[serde(default)]
     pub loader_version: Option<String>,
+    /// Memory the pack's author recommends, in MB. A number and nothing more:
+    /// a pack never carries launch arguments (see `pack::LaunchRules`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mb: Option<u32>,
     pub mods: Vec<BundleMod>,
     /// target id -> relative path -> file contents.
     #[serde(default)]
     pub configs: BTreeMap<String, BTreeMap<String, ConfigFile>>,
     #[serde(default)]
     pub exported_by: String,
+    /// The pack's own picture. Travels as `icon.<ext>` beside the index in a
+    /// `.mfpack`, never inside the JSON.
+    #[serde(skip)]
+    pub icon: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,7 +136,7 @@ impl ConfigFile {
 // A tiny base64 so the whole feature does not need a dependency.
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn base64_encode(bytes: &[u8]) -> String {
+pub fn base64_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b = [
@@ -203,6 +211,9 @@ impl Bundle {
             // An explicit hold here; the engine fills in the installed build
             // when there is none, as it can see the game and this cannot.
             loader_version: profile.loader_version.clone(),
+            // What the exporter chose, or what their pack recommended. Never
+            // the machine-dependent suggestion, and never their arguments.
+            memory_mb: profile.launch.memory_mb.or(profile.launch.pack_memory_mb),
             mods: profile
                 .mods
                 .iter()
@@ -221,6 +232,7 @@ impl Bundle {
                 .collect(),
             configs,
             exported_by: format!("modifile {}", env!("CARGO_PKG_VERSION")),
+            icon: None,
         }
     }
 
@@ -242,6 +254,10 @@ impl Bundle {
         } else {
             None
         };
+        profile.launch.pack_memory_mb = self
+            .memory_mb
+            .filter(|mb| *mb > 0)
+            .map(|mb| mb.min(crate::profile::MAX_PACK_MEMORY_MB));
         profile.mods = self
             .mods
             .iter()
@@ -258,6 +274,7 @@ impl Bundle {
                 // hand cannot be reconstructed from it — the importer has to
                 // provide their own copy.
                 manual: false,
+                ..ModEntry::new(m.id.clone())
             })
             .collect();
         profile
@@ -383,9 +400,11 @@ mod tests {
             game_version: None,
             loader: None,
             loader_version: None,
+            memory_mb: None,
             mods: Vec::new(),
             configs,
             exported_by: String::new(),
+            icon: None,
         };
         assert_eq!(bundle.config_count(), 2);
 
@@ -421,6 +440,7 @@ mod tests {
             game_version: Some("0.217.46".into()),
             loader: Some("bepinex".into()),
             loader_version: Some("v5.4.23.2".into()),
+            memory_mb: Some(6144),
             mods: vec![BundleMod {
                 id: ModId::github("Grantapher", "ValheimPlus"),
                 enabled: true,
@@ -431,6 +451,7 @@ mod tests {
             }],
             configs: BTreeMap::new(),
             exported_by: String::new(),
+            icon: None,
         };
 
         let pinned = bundle.to_profile("mine", true);
@@ -440,6 +461,9 @@ mod tests {
         assert_eq!(pinned.loader_version.as_deref(), Some("v5.4.23.2"));
         assert_eq!(pinned.game, "valheim");
         assert_eq!(pinned.name, "mine");
+        // The pack's memory comes along as a recommendation, not a choice.
+        assert_eq!(pinned.launch.pack_memory_mb, Some(6144));
+        assert_eq!(pinned.launch.memory_mb, None);
 
         let latest = bundle.to_profile("mine", false);
         assert!(latest.mods[0].pin.is_none());

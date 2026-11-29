@@ -8,6 +8,11 @@ Classic Era (the permanent vanilla realms), a separate game from Retail and from
 progression Classic. Its addons target the vanilla API and will not run on the
 others, which is why this is its own game rather than a flavor of one."""
 maintainers = ["bundled"]
+# Art from Discord's game catalogue, kept current by Blizzard. Discord has one
+# entry for every Classic edition, so the badge is what tells this tile apart
+# from progression Classic.
+discord = "615752773690064908"
+badge = "Era"
 
 # Addons are plain Lua read at load time — nothing holds the files open, and
 # /reload picks up changes. So unlike a BepInEx game, mods can be installed

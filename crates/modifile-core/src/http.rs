@@ -333,6 +333,26 @@ impl Http {
         Ok(Some(bytes.to_vec()))
     }
 
+    /// Fetch a small text document — a Maven `maven-metadata.xml`, which is
+    /// how Forge publishes its version list. Capped like `get_bytes`.
+    pub async fn get_text(&self, url: &str) -> Result<Option<String>> {
+        const MAX: usize = 8 * 1024 * 1024;
+        let req = self.client.get(url);
+        let resp = self.send_with_backoff(req, url).await?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(Error::other(format!("GET {url} returned {status}")));
+        }
+        let text = resp.text().await?;
+        if text.len() > MAX {
+            return Err(Error::other(format!("{url} is larger than expected")));
+        }
+        Ok(Some(text))
+    }
+
     /// Stream a download to disk, hashing as it goes so we never hold a 200 MB
     /// modpack in memory and never hash the file a second time.
     pub async fn download_to(&self, url: &str, dest: &std::path::Path) -> Result<(u64, String)> {

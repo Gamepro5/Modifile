@@ -1180,6 +1180,11 @@ impl App {
                 {
                     push(line);
                 }
+                // Folders the profile owns — an instance, a server — always
+                // follow the lock.
+                for line in reapply_lines(engine.sync_own_sites(pack, &profile, &lock, options)) {
+                    push(line);
+                }
 
                 // Diff old against new so the UI can say what actually moved,
                 // rather than leaving the user to reconstruct it from a log.

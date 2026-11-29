@@ -176,6 +176,7 @@ impl Forge {
                         prerelease: false,
                         web_url: id.web_url(),
                         tag: r.tag_name,
+                        ..Default::default()
                     })
                     .collect())
             }
@@ -206,6 +207,7 @@ impl Forge {
                                 sha512: None,
                             })
                             .collect(),
+                        ..Default::default()
                     })
                     .collect())
             }

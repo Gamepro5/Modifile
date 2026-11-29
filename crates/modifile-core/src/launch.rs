@@ -47,6 +47,14 @@ pub enum LaunchMethod {
     Exe { path: PathBuf },
     /// Whatever the user told us to run.
     Custom { command: String },
+    /// A Windows Store app, started by its application user model id. How
+    /// the current Minecraft Launcher is started: its files live in a
+    /// protected folder that cannot be run directly.
+    StoreApp { aumid: String, name: String },
+    /// A program Modifile itself knows where to find — the classic Minecraft
+    /// Launcher. Never from a pack, which may only name paths inside the game
+    /// folder.
+    Program { path: PathBuf, name: String },
 }
 
 /// Extra arguments handed to the game at launch.
@@ -90,6 +98,7 @@ impl LaunchMethod {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.display().to_string()),
             LaunchMethod::Custom { command } => command.clone(),
+            LaunchMethod::StoreApp { name, .. } | LaunchMethod::Program { name, .. } => name.clone(),
         }
     }
 }
@@ -190,6 +199,21 @@ pub fn spawn(method: &LaunchMethod, root: &Path, args: &LaunchArgs) -> Result<()
                 .spawn()
                 .map(|_| ())
                 .ctx(format!("starting {}", path.display()))
+        }
+        LaunchMethod::StoreApp { aumid, name } => {
+            // `shell:AppsFolder\<aumid>` is how Explorer starts a Store app.
+            // The id is fixed in Modifile, never read from a pack.
+            std::process::Command::new("explorer.exe")
+                .arg(format!("shell:AppsFolder\\{aumid}"))
+                .spawn()
+                .map(|_| ())
+                .ctx(format!("starting {name}"))
+        }
+        LaunchMethod::Program { path, name } => {
+            let mut command = std::process::Command::new(path);
+            command.current_dir(path.parent().unwrap_or(root));
+            command.args(&args.0);
+            command.spawn().map(|_| ()).ctx(format!("starting {name}"))
         }
         LaunchMethod::Custom { command } => {
             // The user's own shell line, run the way they would run it. This
@@ -437,6 +461,7 @@ mod tests {
             }),
             candidates: vec![],
             launch: vec!["game.exe".into()],
+            standalone: false,
         };
 
         assert_eq!(
@@ -476,6 +501,7 @@ mod tests {
             steam: None,
             candidates: vec![],
             launch: vec![],
+            standalone: false,
         };
         assert_eq!(resolve(&target, &root, None), None);
         std::fs::remove_dir_all(&root).ok();

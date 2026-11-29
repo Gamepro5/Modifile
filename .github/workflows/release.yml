@@ -2,7 +2,7 @@ name: Release
 
 # Builds both binaries natively on each platform and attaches the archives to a
 # GitHub Release. Cross-compiling is deliberately not attempted: aws-lc-sys
-# (via rustls) needs a C toolchain and the GUI needs X11/Wayland/GL headers, so
+# (via rustls) needs a C toolchain and the GUIs need platform libraries, so
 # a native runner per platform is the cheap, boring way to get a working build.
 #
 # Three ways in, because all three are things a person actually does:
@@ -129,6 +129,22 @@ jobs:
             libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
             libxkbcommon-dev libwayland-dev libgl1-mesa-dev
 
+      # The window's web front end is compiled into the binary, so it has to
+      # exist before cargo runs. Windows only, for now — see "Build" below.
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Windows'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/modifile-app/ui/package-lock.json
+
+      - name: Build the app's front end
+        if: runner.os == 'Windows'
+        working-directory: crates/modifile-app/ui
+        run: |
+          npm ci
+          npm run build
+
       # Modifile updates itself by comparing its built-in version against the
       # newest published tag. If the two disagree, every install believes it is
       # out of date for ever and re-downloads the same release on every launch.
@@ -171,22 +187,22 @@ jobs:
           # the dependency graph is unchanged, only the workspace crates'
           # own versions move.
           awk -v v="$version" '
-            /^name = "modifile-(cli|core|gui)"$/ { print; want = 1; next }
+            /^name = "modifile-(app|cli|core|gui)"$/ { print; want = 1; next }
             want && /^version = "/               { print "version = \"" v "\""; want = 0; next }
                                                  { print }
           ' Cargo.lock > Cargo.lock.stamped
           mv Cargo.lock.stamped Cargo.lock
 
-          # Confirm all three landed. Without this a silent miss becomes a
+          # Confirm all four landed. Without this a silent miss becomes a
           # confusing `--locked` failure in the next step, or worse a binary
           # that reports the wrong version.
           stamped=$(awk -v want_line="version = \"$version\"" '
-            /^name = "modifile-(cli|core|gui)"$/ { seen = 1; next }
+            /^name = "modifile-(app|cli|core|gui)"$/ { seen = 1; next }
             seen                                 { if ($0 == want_line) n++; seen = 0 }
             END                                  { print n + 0 }
           ' Cargo.lock)
-          if [ "$stamped" != "3" ]; then
-            echo "::error::Stamped $stamped of 3 workspace entries in Cargo.lock. The lock's layout must have changed; the build would fail --locked anyway."
+          if [ "$stamped" != "4" ]; then
+            echo "::error::Stamped $stamped of 4 workspace entries in Cargo.lock. The lock's layout must have changed; the build would fail --locked anyway."
             exit 1
           fi
 
@@ -202,8 +218,28 @@ jobs:
           key: cargo-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-${{ matrix.target }}-
 
+      # Windows ships the Tauri app; Linux keeps the egui window for now.
+      #
+      # Linux is held back on purpose. The Tauri binary links WebKitGTK 4.1,
+      # which many systems (SteamOS among them) do not have. A missing shared
+      # library stops the program before main runs, so no rescue dialog can
+      # appear, and a self-updated install would be left with a GUI that never
+      # opens. Linux moves when it can ship self-contained (an AppImage).
+      # Windows is safe: WebView2 is checked, and installed if missing, before
+      # the window is created (crates/modifile-app/src/rescue.rs).
       - name: Build
-        run: cargo build --release --locked
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cargo build --release --locked -p modifile-cli -p modifile-app
+            # Shipped as modifile-gui: the name every existing install, Start
+            # menu shortcut and self-update already uses. Self-update swaps in
+            # whatever modifile-gui is in the archive, so this is what carries
+            # current users onto the new app with no extra step.
+            cp target/release/modifile-app.exe target/release/modifile-gui.exe
+          else
+            cargo build --release --locked -p modifile-cli -p modifile-gui
+          fi
 
       - name: Package
         shell: bash

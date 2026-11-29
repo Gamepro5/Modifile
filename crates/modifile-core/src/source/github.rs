@@ -193,6 +193,7 @@ impl GitHub {
                         sha512: None,
                     })
                     .collect(),
+                ..Default::default()
             })
             .collect())
     }

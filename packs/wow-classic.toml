@@ -10,6 +10,11 @@ When it rolls over to the next expansion, change `flavor` below and add the
 retired one to the other packs' asset_reject lists. That is a text edit, not a
 new version of Modifile."""
 maintainers = ["bundled"]
+# Art from Discord's game catalogue, kept current by Blizzard. Discord has one
+# entry for every Classic edition, so the badge names the expansion — change it
+# along with `flavor` when progression moves on.
+discord = "615752773690064908"
+badge = "MoP"
 
 # Addons are plain Lua read at load time — nothing holds the files open, and
 # /reload picks up changes. So unlike a BepInEx game, mods can be installed

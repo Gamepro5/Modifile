@@ -14,18 +14,30 @@
 pub mod deploy;
 pub mod engine;
 pub mod error;
+/// Game artwork from Steam and Discord's catalogue, kept current by them.
+pub mod gameart;
 pub mod hash;
 pub mod http;
+/// A profile's own picture, carried inside a `.mfpack`.
+pub mod icon;
+/// Where a profile's files go, per target: the game's folder or its own.
+pub mod install;
 pub mod launch;
 pub mod loader;
 /// Modifile's own modpack format, `.mfpack`.
 pub mod mfpack;
+/// Minecraft's version list, server jars, Java, and the launcher.
+pub mod minecraft;
 /// Reading other people's modpack formats: CurseForge, Modrinth, Thunderstore.
 pub mod modpack;
 pub mod pack;
+/// Moving a modpack profile to a newer version of its pack.
+pub mod packupdate;
 pub mod paths;
 pub mod process;
 pub mod profile;
+/// Adding mods with their dependencies, and checking version compatibility.
+pub mod resolve;
 pub mod roots;
 pub mod selfupdate;
 pub mod share;
