@@ -294,32 +294,51 @@ token you get 5000/hour and revalidations become free.
 ## Building
 
 ```sh
-cargo build --release              # both binaries
 cargo build --release -p modifile-cli   # CLI only, no GUI dependencies
 ```
 
+The desktop app (`crates/modifile-app`, Tauri) needs Node.js 18+ for its front
+end, which is compiled into the binary, so build that first:
+
+```sh
+cd crates/modifile-app/ui && npm ci && npm run build && cd ../../..
+cargo build --release -p modifile-app
+```
+
+`build_all.ps1` (Windows) and `build_all.sh` (Linux) do all of this and package
+it the way releases are packaged. The old egui window (`crates/modifile-gui`)
+still builds with a plain `cargo build`, but no release ships it any more.
+
 ### Linux
 
-The GUI is egui on glow — no webview, no Electron — but it still needs the
-usual windowing and GL headers at build time, and `aws-lc-sys` (via rustls)
-needs a C toolchain:
+On Linux the app is built as an **AppImage**: one executable file that carries
+WebKitGTK and GTK inside it, published as `modifile-gui`. Users need none of
+those libraries installed. A bare Tauri binary would need the system's
+WebKitGTK 4.1, which many systems (SteamOS among them) lack, and a missing
+library stops a program before it can say why.
+
+Building it needs the headers, a C toolchain for `aws-lc-sys`, and Node.js 18+:
 
 ```sh
 # Debian / Ubuntu
-sudo apt install build-essential cmake pkg-config \
-     libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
-     libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+sudo apt install build-essential cmake pkg-config file \
+     libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+     libjavascriptcoregtk-4.1-dev librsvg2-dev libxdo-dev libssl-dev
 
 # Fedora
-sudo dnf install gcc gcc-c++ cmake pkgconf-pkg-config \
-     libX11-devel libXcursor-devel libXrandr-devel libXi-devel \
-     libxkbcommon-devel wayland-devel mesa-libGL-devel
+sudo dnf install gcc gcc-c++ cmake pkgconf-pkg-config file \
+     webkit2gtk4.1-devel gtk3-devel libsoup3-devel \
+     javascriptcoregtk4.1-devel librsvg2-devel libxdo-devel openssl-devel
+
+./build_all.sh                  # or --bootstrap to install the apt list above
 ```
 
-At runtime the **Browse…** button uses the XDG desktop portal
-(`xdg-desktop-portal` plus a backend such as `xdg-desktop-portal-gtk`). It is
-optional: every folder chooser also takes a typed path, so the GUI works fully
-without a portal installed.
+CI (`.github/workflows/ci.yml`) builds the AppImage on every push and starts it
+under a virtual display; the release does the same before publishing, so an
+AppImage that would not open never reaches anyone.
+
+Running an AppImage uses FUSE, which desktop distributions and SteamOS
+provide. Without it, `./modifile-gui --appimage-extract-and-run` works too.
 
 On a headless server, build with `-p modifile-cli` and skip all of the above.
 
@@ -809,11 +828,11 @@ In the app a button appears in the status bar — *"Modifile 1.3 is out —
 update"* — then *"Restart to use 1.3"*, and Settings → Updates has both
 switches and a **Check now**.
 
-**Moving to the new app is an ordinary update.** On Windows the Tauri app is
-published as `modifile-gui.exe`, the name every install already has, so an
-older copy updates straight onto it — same folder, same shortcuts, same data.
-Linux keeps the egui window until it can ship self-contained, because a
-missing WebKitGTK would stop the new binary before it could say why.
+**Moving to the new app is an ordinary update.** The Tauri app is published as
+`modifile-gui` (`.exe` on Windows; on Linux, an AppImage under that name), the
+name every install already has, so an older copy updates straight onto it —
+same folder, same shortcuts, same data. Downloads have an hour, not a minute:
+a stall is what fails one, not a slow line.
 
 **It stays updatable even when the window cannot open.** Before the window is
 created, the app checks for Microsoft Edge WebView2 and offers to install it

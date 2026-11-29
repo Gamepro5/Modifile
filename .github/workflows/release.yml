@@ -124,22 +124,24 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
+          # Tauri on Linux: WebKitGTK and GTK to build against (the AppImage
+          # then carries them, so users need none of it), `file` for the
+          # bundler, and xvfb to start the finished AppImage as a smoke test.
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config \
-            libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
-            libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+            build-essential cmake pkg-config file xvfb \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev librsvg2-dev libxdo-dev libssl-dev
 
       # The window's web front end is compiled into the binary, so it has to
-      # exist before cargo runs. Windows only, for now — see "Build" below.
+      # exist before cargo runs. The Tauri CLI that makes the AppImage comes
+      # from the same npm install (pinned in package.json).
       - uses: actions/setup-node@v4
-        if: runner.os == 'Windows'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: crates/modifile-app/ui/package-lock.json
 
       - name: Build the app's front end
-        if: runner.os == 'Windows'
         working-directory: crates/modifile-app/ui
         run: |
           npm ci
@@ -218,28 +220,56 @@ jobs:
           key: cargo-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-${{ matrix.target }}-
 
-      # Windows ships the Tauri app; Linux keeps the egui window for now.
+      # The Tauri app ships as modifile-gui on both platforms: the name every
+      # existing install, shortcut and self-update already uses. Self-update
+      # swaps in whatever modifile-gui is in the archive, so this is what
+      # carries current users onto the new app with no extra step.
       #
-      # Linux is held back on purpose. The Tauri binary links WebKitGTK 4.1,
-      # which many systems (SteamOS among them) do not have. A missing shared
-      # library stops the program before main runs, so no rescue dialog can
-      # appear, and a self-updated install would be left with a GUI that never
-      # opens. Linux moves when it can ship self-contained (an AppImage).
-      # Windows is safe: WebView2 is checked, and installed if missing, before
-      # the window is created (crates/modifile-app/src/rescue.rs).
+      # Linux gets it as an AppImage — one executable file carrying WebKitGTK
+      # and GTK — renamed to modifile-gui. A bare Tauri binary would link the
+      # system's WebKitGTK 4.1, which many systems (SteamOS among them) lack,
+      # and a missing shared library stops a program before it can say why. A
+      # single file is also the only shape older self-updaters can install:
+      # they extract modifile and modifile-gui from the archive and nothing
+      # else. Windows needs no such care: WebView2 is checked, and installed if
+      # missing, before the window is created (src/rescue.rs).
       - name: Build
         shell: bash
         run: |
+          set -euo pipefail
           if [ "${{ runner.os }}" = "Windows" ]; then
             cargo build --release --locked -p modifile-cli -p modifile-app
-            # Shipped as modifile-gui: the name every existing install, Start
-            # menu shortcut and self-update already uses. Self-update swaps in
-            # whatever modifile-gui is in the archive, so this is what carries
-            # current users onto the new app with no extra step.
             cp target/release/modifile-app.exe target/release/modifile-gui.exe
           else
-            cargo build --release --locked -p modifile-cli -p modifile-gui
+            cargo build --release --locked -p modifile-cli
+            # tauri.linux.conf.json turns the AppImage bundle on; Windows never
+            # reads it.
+            ( cd crates/modifile-app && ./ui/node_modules/.bin/tauri build --ci --bundles appimage -- --locked )
+            appimage=$(ls target/release/bundle/appimage/*.AppImage | head -1)
+            cp "$appimage" target/release/modifile-gui
+            chmod +x target/release/modifile-gui
+            ls -l target/release/modifile-gui
           fi
+
+      # Start the Linux build exactly as a user would get it — the AppImage
+      # under the name modifile-gui — and fail the release if it dies instead
+      # of opening a window. Still running after 25 s is a pass. This is what
+      # stands between a broken bundle and every Linux install's next update.
+      - name: Smoke-test the Linux app
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -uo pipefail
+          ./target/release/modifile-gui --appimage-version || true
+          export HOME="$RUNNER_TEMP/smoke-home" && mkdir -p "$HOME"
+          xvfb-run -a timeout 25 ./target/release/modifile-gui > smoke.log 2>&1
+          code=$?
+          tail -40 smoke.log
+          if [ "$code" -ne 124 ]; then
+            echo "::error::The AppImage exited with code $code instead of staying open."
+            exit 1
+          fi
+          echo "The AppImage started and stayed up."
 
       - name: Package
         shell: bash
@@ -256,6 +286,12 @@ jobs:
           fi
           cp README.md "dist/${name}/"
           [ -f LICENSE ] && cp LICENSE "dist/${name}/" || true
+
+          # The AppImage on its own too, for people who just want to download
+          # and run it. Its name has no .zip/.tar.gz, so self-update ignores it.
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            cp target/release/modifile-gui "dist/modifile-${version}-x86_64-linux.AppImage"
+          fi
 
           cd dist
           if [ "${{ runner.os }}" = "Windows" ]; then

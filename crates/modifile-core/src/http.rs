@@ -50,6 +50,10 @@ impl Http {
             .user_agent(USER_AGENT)
             .timeout(std::time::Duration::from_secs(60))
             .connect_timeout(std::time::Duration::from_secs(15))
+            // A connection that stops sending is dead whatever the total
+            // allowance; this is what catches a stalled download, since
+            // downloads are given far longer than 60 s overall.
+            .read_timeout(std::time::Duration::from_secs(30))
             // One connection per host, reused across the whole update check.
             .pool_max_idle_per_host(8)
             .build()?;
@@ -364,7 +368,15 @@ impl Http {
             tokio::fs::create_dir_all(parent).await?;
         }
 
-        let mut req = self.client.get(url).header("Accept", "application/octet-stream");
+        // The client's 60 s covers the whole request, body included, which is
+        // right for an API call and wrong for a file: an 80 MB update on a
+        // slow line takes minutes, and failing it every time strands people on
+        // an old version. Progress is policed by the read timeout instead.
+        let mut req = self
+            .client
+            .get(url)
+            .header("Accept", "application/octet-stream")
+            .timeout(std::time::Duration::from_secs(60 * 60));
         // Same rule as `request`: the token is GitHub's. Every source's
         // downloads used to go out through this one client, so a Modrinth or
         // CurseForge CDN was handed the user's GitHub token with every mod.

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build the Linux release archive: both binaries, stripped, into dist/.
+# Build the Linux release archive into dist/: the CLI, and the desktop app as
+# an AppImage named modifile-gui.
 #
 # This is the same thing .github/workflows/release.yml does on a runner, kept
 # runnable by hand so you can produce an artifact without pushing a tag. On
@@ -7,7 +8,15 @@
 #
 #   ./build_all.sh                 # build and package into dist/
 #   ./build_all.sh --bootstrap     # install the toolchain and headers first
-#   ./build_all.sh --cli-only      # skip the GUI (and all of its X11/GL deps)
+#   ./build_all.sh --cli-only      # skip the desktop app and all its deps
+#
+# Why an AppImage: the Tauri app links WebKitGTK 4.1, which many systems
+# (SteamOS among them) do not have, and a missing shared library stops a
+# program before it can show any message. The AppImage carries WebKitGTK and
+# GTK inside one executable file, and one file is the only shape older
+# self-updaters can install (they take `modifile` and `modifile-gui` from the
+# archive and nothing else). Building it needs Node.js 18+ and the WebKitGTK
+# headers (--bootstrap installs the headers); running it needs neither.
 #
 # A binary built here needs a glibc at least as new as the one on this machine.
 # Build on the oldest distro you intend to support, or let the CI workflow do
@@ -27,7 +36,7 @@ while [ $# -gt 0 ]; do
 		--target-dir) target_dir="$2"; shift 2 ;;
 		--bootstrap) bootstrap=1; shift ;;
 		--cli-only) cli_only=1; shift ;;
-		-h|--help) sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \?//'; exit 0 ;;
+		-h|--help) sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \?//'; exit 0 ;;
 		*) echo "build_all.sh: unknown option '$1'" >&2; exit 2 ;;
 	esac
 done
@@ -44,8 +53,10 @@ if [ "$bootstrap" = 1 ]; then
 	sudo apt-get update
 	pkgs="build-essential cmake pkg-config"
 	if [ "$cli_only" = 0 ]; then
-		pkgs="$pkgs libx11-dev libxcursor-dev libxrandr-dev libxi-dev"
-		pkgs="$pkgs libxkbcommon-dev libwayland-dev libgl1-mesa-dev"
+		# Tauri's Linux requirements: the WebKitGTK webview, GTK, and `file`
+		# for the AppImage bundler.
+		pkgs="$pkgs file libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev"
+		pkgs="$pkgs libjavascriptcoregtk-4.1-dev librsvg2-dev libxdo-dev libssl-dev"
 	fi
 	# shellcheck disable=SC2086
 	sudo apt-get install -y --no-install-recommends $pkgs
@@ -68,6 +79,22 @@ command -v cargo >/dev/null 2>&1 || {
 	exit 1
 }
 
+if [ "$cli_only" = 0 ]; then
+	# Node from the distro is often too old for the front end's tooling, so
+	# it is checked rather than installed: nvm or nodejs.org are the reliable
+	# ways to get a current one.
+	node_major="$(node --version 2>/dev/null | sed 's/^v\([0-9]*\).*/\1/')"
+	if [ -z "$node_major" ] || [ "$node_major" -lt 18 ]; then
+		echo "The desktop app needs Node.js 18 or newer to build (found: ${node_major:-none})." >&2
+		echo "Install one with nvm (https://github.com/nvm-sh/nvm), or use --cli-only." >&2
+		exit 1
+	fi
+	if ! pkg-config --exists webkit2gtk-4.1 2>/dev/null; then
+		echo "The desktop app needs the WebKitGTK 4.1 headers. Run: ./build_all.sh --bootstrap" >&2
+		exit 1
+	fi
+fi
+
 version="$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)"
 [ -n "$version" ] || { echo "could not read version from Cargo.toml" >&2; exit 1; }
 name="modifile-v${version}-x86_64-linux"
@@ -75,17 +102,26 @@ name="modifile-v${version}-x86_64-linux"
 export CARGO_TARGET_DIR="${target_dir:-$root/target}"
 
 say "Building modifile v$version (target dir: $CARGO_TARGET_DIR)"
-if [ "$cli_only" = 1 ]; then
-	cargo build --release --locked -p modifile-cli
-else
-	cargo build --release --locked
+cargo build --release --locked -p modifile-cli
+
+if [ "$cli_only" = 0 ]; then
+	say "Building the desktop app's front end"
+	( cd "$root/crates/modifile-app/ui" && npm ci && npm run build )
+	say "Building the desktop app as an AppImage"
+	# tauri.linux.conf.json turns the AppImage bundle on.
+	( cd "$root/crates/modifile-app" && ./ui/node_modules/.bin/tauri build --ci --bundles appimage -- --locked )
+	appimage="$(ls "$CARGO_TARGET_DIR"/release/bundle/appimage/*.AppImage | head -1)"
 fi
 
 say "Packaging $name.tar.gz"
 rm -rf "${out:?}/$name"
 mkdir -p "$out/$name"
 cp "$CARGO_TARGET_DIR/release/modifile" "$out/$name/"
-[ "$cli_only" = 1 ] || cp "$CARGO_TARGET_DIR/release/modifile-gui" "$out/$name/"
+if [ "$cli_only" = 0 ]; then
+	cp "$appimage" "$out/$name/modifile-gui"
+	chmod +x "$out/$name/modifile-gui"
+	cp "$appimage" "$out/modifile-v${version}-x86_64-linux.AppImage"
+fi
 cp "$root/README.md" "$out/$name/"
 [ -f "$root/LICENSE" ] && cp "$root/LICENSE" "$out/$name/" || true
 
