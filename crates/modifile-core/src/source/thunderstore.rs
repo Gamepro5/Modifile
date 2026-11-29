@@ -166,6 +166,7 @@ impl WireVersion {
                 digest: None,
                 sha512: None,
             }],
+            ..Default::default()
         }
     }
 }
@@ -474,11 +475,10 @@ impl Thunderstore {
             authors: vec![pkg.namespace.clone()],
             downloads: pkg.total_downloads.max(v.downloads),
             source_url: Some(v.website_url.clone()).filter(|u| !u.is_empty()),
-            web_url: if pkg.package_url.is_empty() {
-                id.web_url()
-            } else {
-                pkg.package_url.clone()
-            },
+            // Not `package_url`: the API hands back the old community-less
+            // address, which is Risk of Rain 2's, whatever game the package
+            // belongs to.
+            web_url: id.web_url_in(community.or(pkg.community())),
             license: None,
             is_pack: pkg
                 .community_listings

@@ -4,19 +4,17 @@ schema = 1
 id = "minecraft"
 name = "Minecraft"
 description = """
-Loader mods (.jar) for Fabric, Forge, NeoForge and Quilt, on both the client and
-a dedicated server.
-Known limit: v1 does not resolve mod dependencies or match loader/game versions.
-It installs the release you asked for. Pin versions in your profile when a mod
-is version-sensitive, and read the mod's own requirements."""
+Fabric, Forge, NeoForge and Quilt mods. Every profile gets a folder of its own
+that the Minecraft launcher is pointed at, and can build a dedicated server — the
+server jar, the loader and the mods — in a folder you choose.
+Mods are matched to the profile's game version and loader, and their required
+libraries are added with them."""
 maintainers = ["bundled"]
-# Art is linked, never bundled: it is not ours to redistribute, and a URL costs
-# nothing in the binary. Steam-published games get theirs from Valve's CDN
-# automatically, keyed on the app id — Minecraft is not on Steam, so it says
-# where to look. Both are Mojang's own marketing assets, at the same 2:3 tile
-# and 16:9 banner shapes the Steam art uses. If either ever 404s the game falls
-# back to the generated tile, which is what it showed before.
-icon = "https://www.minecraft.net/content/dam/games/minecraft/key-art/Games_Subnav_Minecraft-300x465.jpg"
+# Minecraft is not on Steam, so its tile comes from Discord's game catalogue
+# (Java Edition), where Mojang keeps it current. Discord has no wide image for
+# it, so the banner stays Mojang's own key art, linked rather than bundled: it
+# is not ours to redistribute. If that ever 404s, the cover is used instead.
+discord = "1410791091501928458"
 art = "https://www.minecraft.net/content/dam/minecraftnet/games/minecraft/key-art/About-Minecraft_Featured-Image-0_570x321.jpg"
 
 # Minecraft can be instanced, because its launcher takes a `gameDir` per
@@ -29,6 +27,18 @@ art = "https://www.minecraft.net/content/dam/minecraftnet/games/minecraft/key-ar
 # so the vanilla install is left completely alone.
 [instance]
 kind = "minecraft-launcher"
+# The launcher keeps a gameDir per launcher profile, so a folder of the
+# profile's own works however the game is started — from Modifile, the
+# launcher, or a desktop shortcut. Profiles get one unless they ask to be
+# swapped into .minecraft instead.
+own_by_default = true
+
+# Java's heap. The launcher's own default is 2 GB, which a large modpack runs
+# out of; Modifile suggests more for big profiles and the user can change it.
+[launch.memory]
+default_mb = 3072
+min_mb = 1024
+scale_with_mods = true
 
 # Modrinth is the right index for Minecraft: keyless, and it publishes each
 # project's source repository, so searching here also finds the GitHub repo.
@@ -51,6 +61,9 @@ curseforge_modpack_class_id = 4471
 [versions]
 loaders = ["fabric", "quilt", "neoforge", "forge"]
 needs_game_version = true
+# Versions are chosen from Mojang's own list rather than typed, and the same
+# list says which Java each one needs and where its server jar is.
+catalog = "minecraft"
 
 # Fabric and Quilt publish a metadata service that returns a finished version
 # profile, so installing them is writing one JSON file into versions/ and adding
@@ -73,7 +86,9 @@ prefix = "quilt"
 page = "https://quiltmc.org/en/install/"
 
 # Forge and NeoForge patch the game, so their installer has to actually run.
-# Modifile says so and links to it rather than pretending.
+# Modifile downloads the official installer from Forge's or NeoForge's own
+# Maven and runs it with Java — for the client, and for a server folder. Where
+# that comes from is fixed in Modifile itself; a pack can only name the loader.
 [[loaders]]
 id = "neoforge"
 name = "NeoForge"
@@ -230,10 +245,15 @@ candidates = [
 #   [roots]
 #   client = "C:/PrismLauncher/instances/MyPack/.minecraft"
 
+# A server is something Modifile builds rather than finds: a folder you choose,
+# with the server jar, the loader, start.bat/start.sh and the profile's mods,
+# kept installed and in step with the profile. It is not swapped like a game
+# folder, because it only ever runs this one modpack.
 [[targets]]
 id = "server"
 name = "Minecraft (dedicated server)"
 kind = "server"
+standalone = true
 markers = ["server.properties", "eula.txt"]
 asset_reject = ["*-client.jar", "*-client-*.jar"]
 candidates = []

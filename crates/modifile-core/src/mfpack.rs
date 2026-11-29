@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! mfpack.json                          the index: what game, what loader, which mods
+//! icon.png                             optional: the pack's picture (.png, .jpg or .webp)
 //! overrides/<target>/config/foo.cfg    config files, one tree per target id
 //! overrides/<target>/config/bar.json
 //! ```
@@ -80,6 +81,14 @@ pub fn write(path: &Path, bundle: &Bundle) -> Result<()> {
     zip.start_file(INDEX_NAME, options)?;
     zip.write_all(&serde_json::to_vec_pretty(&index)?)?;
 
+    // The pack's picture, as an ordinary image file anyone can open.
+    if let Some(icon) = &bundle.icon {
+        if let Some(mime) = crate::icon::sniff(icon) {
+            zip.start_file(format!("icon.{}", crate::icon::extension(mime)), options)?;
+            zip.write_all(icon)?;
+        }
+    }
+
     for (target, files) in &bundle.configs {
         for (rel, config) in files {
             // Written with forward slashes: the zip spec says so, and an
@@ -114,6 +123,7 @@ pub fn read_from<R: Read + Seek>(source: R, what: &str) -> Result<Bundle> {
     }
 
     let mut index: Option<Bundle> = None;
+    let mut icon: Option<Vec<u8>> = None;
     let mut configs: BTreeMap<String, BTreeMap<String, ConfigFile>> = BTreeMap::new();
     let mut total: u64 = 0;
 
@@ -143,6 +153,16 @@ pub fn read_from<R: Read + Seek>(source: R, what: &str) -> Result<Bundle> {
             index = Some(serde_json::from_slice(&bytes).map_err(|e| {
                 Error::other(format!("{what}: its {INDEX_NAME} is not readable: {e}"))
             })?);
+            continue;
+        }
+        // The pack's picture: only at the root, and only a real image.
+        if matches!(
+            name.to_ascii_lowercase().as_str(),
+            "icon.png" | "icon.jpg" | "icon.jpeg" | "icon.webp"
+        ) {
+            if crate::icon::validate(&bytes).is_ok() {
+                icon = Some(bytes);
+            }
             continue;
         }
 
@@ -179,6 +199,7 @@ pub fn read_from<R: Read + Seek>(source: R, what: &str) -> Result<Bundle> {
         )));
     }
     bundle.configs = configs;
+    bundle.icon = icon;
     Ok(bundle)
 }
 
@@ -234,10 +255,30 @@ mod tests {
             game_version: Some("0.217.46".into()),
             loader: Some("bepinex".into()),
             loader_version: Some("v5.4.23.2".into()),
+            memory_mb: None,
             mods: Vec::new(),
             configs,
             exported_by: "modifile test".into(),
+            icon: None,
         }
+    }
+
+    #[test]
+    fn a_pack_carries_its_icon() {
+        let dir = scratch("icon");
+        let path = dir.join("p.mfpack");
+        let png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
+        let mut bundle = sample();
+        bundle.icon = Some(png.clone());
+        write(&path, &bundle).expect("write");
+
+        let file = std::fs::File::open(&path).expect("open");
+        let mut zip = zip::ZipArchive::new(file).expect("zip");
+        assert!(zip.by_name("icon.png").is_ok(), "stored as a plain image file");
+
+        let back = read(&path).expect("read");
+        assert_eq!(back.icon, Some(png));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

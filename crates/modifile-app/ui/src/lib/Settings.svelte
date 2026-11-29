@@ -1,0 +1,129 @@
+<script lang="ts">
+  import { api, type Settings } from "./api";
+  import { run, toast, openFolder, ui, checkAppUpdate, installAppUpdate, isBusy } from "./state.svelte";
+  import Icon from "./Icon.svelte";
+  import { zoom, setZoom, DEFAULT_ZOOM } from "./zoom.svelte";
+
+  let s = $state<Settings | null>(null);
+  let token = $state("");
+  let cfKey = $state("");
+
+  async function load() {
+    s = await api.settings();
+  }
+  $effect(() => {
+    load();
+  });
+
+  async function set(key: string, value: string, done: string) {
+    if (await run(`set-${key}`, "Saving", () => api.setSetting(key, value)) !== undefined) {
+      toast("good", done);
+      load();
+    }
+  }
+  async function clean() {
+    const freed = await run("gc", "Cleaning downloads", () => api.cleanDownloads());
+    if (freed) toast("good", `Removed ${freed}.`);
+    load();
+  }
+</script>
+
+<div class="settings scroll">
+  <h1>Settings</h1>
+  <section class="card">
+    <h2>Text size</h2>
+    <div class="row">
+      <button class="icon" onclick={() => setZoom(zoom.level - 0.1)} title="Smaller (Ctrl −)">−</button>
+      <b style="min-width:70px;text-align:center">{Math.round(zoom.level * 100)}%</b>
+      <button class="icon" onclick={() => setZoom(zoom.level + 0.1)} title="Larger (Ctrl +)">+</button>
+      <button class="ghost small" onclick={() => setZoom(DEFAULT_ZOOM)} disabled={zoom.level === DEFAULT_ZOOM}>Reset to 100%</button>
+      <span class="small muted grow">Ctrl + and Ctrl − anywhere, Ctrl 0 to reset, or Ctrl + scroll wheel. Remembered.</span>
+    </div>
+  </section>
+
+  {#if s}
+    <section class="card">
+      <h2>Sources</h2>
+      <div class="field">
+        <div class="row"><b class="grow">GitHub token</b>{#if s.github_token}<span class="chip good">set</span>{/if}</div>
+        <p class="small muted">Without one, GitHub allows 60 checks an hour. A token with no scopes is enough.</p>
+        <div class="row">
+          <input class="grow" type="password" bind:value={token} placeholder={s.github_token ? "•••••••• (saved)" : "ghp_…"} />
+          <button onclick={() => set("github_token", token, "Token saved.")} disabled={!token}>Save</button>
+          {#if s.github_token}<button class="ghost" onclick={() => set("github_token", "", "Token removed.")}>Remove</button>{/if}
+        </div>
+      </div>
+      <div class="field">
+        <div class="row"><b class="grow">CurseForge API key</b>{#if s.curseforge_key}<span class="chip good">set</span>{/if}</div>
+        <p class="small muted">CurseForge issues keys to people, not to open-source apps, so Modifile cannot ship one. Needed for CurseForge mods and modpacks.</p>
+        <div class="row">
+          <input class="grow" type="password" bind:value={cfKey} placeholder={s.curseforge_key ? "•••••••• (saved)" : "your key"} />
+          <button onclick={() => set("curseforge_key", cfKey, "Key saved.")} disabled={!cfKey}>Save</button>
+          {#if s.curseforge_key}<button class="ghost" onclick={() => set("curseforge_key", "", "Key removed.")}>Remove</button>{/if}
+        </div>
+        <label class="check small">
+          <input type="checkbox" checked={s.curseforge_direct} onchange={(e) => set("curseforge_direct", String((e.target as HTMLInputElement).checked), "Saved.")} />
+          Fetch files whose authors switched off third-party downloads, from CurseForge's CDN
+        </label>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Safety</h2>
+      <label class="check">
+        <input type="checkbox" checked={s.allow_no_source} onchange={(e) => set("allow_no_source", String((e.target as HTMLInputElement).checked), "Saved.")} />
+        <span>Allow mods that publish no source code
+          <span class="small muted">— most Thunderstore and CurseForge mods. Nobody can audit these.</span></span>
+      </label>
+    </section>
+
+    <section class="card">
+      <h2>Storage</h2>
+      <div class="row">
+        <span class="grow">Downloads take <b>{s.store_bytes}</b>. Every profile shares them, so ten profiles of one pack cost one copy.</span>
+        <button onclick={clean}>Remove unused</button>
+      </div>
+      <div class="row small muted">
+        <span class="grow">Data folder: <code>{s.data_dir}</code></span>
+        <button class="small ghost" onclick={() => openFolder(s!.data_dir)}><Icon name="folder" size={16} />Open</button>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Updates</h2>
+      <div class="row">
+        <span class="grow">This is Modifile <b>{s.version}</b>.
+          {#if ui.appUpdated}<span class="good">{ui.appUpdated} is installed — restart to use it.</span>
+          {:else if ui.appUpdate}<span class="good">{ui.appUpdate.version} is out.</span>{/if}</span>
+        {#if ui.appUpdated}
+          <button class="primary" onclick={() => api.relaunch().catch((e) => toast("error", String(e)))}>Restart</button>
+        {:else if ui.appUpdate}
+          <button class="primary" onclick={installAppUpdate} disabled={isBusy("app-update")}>
+            {isBusy("app-update") ? "Updating…" : `Update to ${ui.appUpdate.version}`}</button>
+        {:else}
+          <button onclick={() => run("app-check", "Checking", () => checkAppUpdate(true))} disabled={isBusy("app-check")}>Check now</button>
+        {/if}
+      </div>
+      <label class="check">
+        <input type="checkbox" checked={s.update_checks} onchange={(e) => set("update_checks", String((e.target as HTMLInputElement).checked), "Saved.")} />
+        <span>Check for a newer Modifile when it starts
+          <span class="small muted">— one request to GitHub, nothing runs in the background.</span></span>
+      </label>
+      <label class="check">
+        <input type="checkbox" checked={s.auto_update} disabled={!s.update_checks}
+          onchange={(e) => set("auto_update", String((e.target as HTMLInputElement).checked), "Saved.")} />
+        <span>Install it without asking
+          <span class="small muted">— still verified against GitHub's checksum; it takes effect on the next start.</span></span>
+      </label>
+    </section>
+  {:else}
+    <div class="empty"><div class="spinner"></div></div>
+  {/if}
+</div>
+
+<style>
+  .settings { flex: 1; padding: 35px 40px; display: flex; flex-direction: column; gap: 20px; max-width: 1025px; }
+  .card { display: flex; flex-direction: column; gap: 18px; }
+  .field { display: flex; flex-direction: column; gap: 8px; padding-top: 15px; border-top: 1px solid var(--line); }
+  .check { display: flex; gap: 10px; align-items: flex-start; }
+  .check input { margin-top: 4px; }
+</style>
