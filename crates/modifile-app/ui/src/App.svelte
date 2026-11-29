@@ -2,7 +2,12 @@
   import { onMount } from "svelte";
   import { installZoom } from "./lib/zoom.svelte";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
-  import { ui, go, refreshGames, openLink, openMfpack, toast, startupAppUpdate, installAppUpdate, isBusy } from "./lib/state.svelte";
+  import {
+    ui, go, refreshGames, openLink, openMfpack, openMfpackAsNew, updateFromMfpack, toast, dismissToast,
+    startupAppUpdate, installAppUpdate, isBusy, contextMenu, copyText,
+  } from "./lib/state.svelte";
+  import Modal from "./lib/Modal.svelte";
+  import ContextMenu from "./lib/ContextMenu.svelte";
   import { api } from "./lib/api";
   import Icon from "./lib/Icon.svelte";
   import Thumb from "./lib/Thumb.svelte";
@@ -33,6 +38,22 @@
     };
     document.addEventListener("click", onClick);
 
+    // No browser menu (Back, Reload, Inspect…) in an app. Things that have
+    // their own menu open it themselves; text boxes keep cut/copy/paste; a
+    // text selection gets Copy; everywhere else, right-click does nothing.
+    const onContext = (e: MouseEvent) => {
+      if (e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("input, textarea, [contenteditable='true']")) return;
+      const selected = window.getSelection()?.toString().trim();
+      if (selected) {
+        contextMenu(e, [{ label: "Copy", icon: "file", run: () => copyText(selected) }]);
+        return;
+      }
+      e.preventDefault();
+    };
+    document.addEventListener("contextmenu", onContext);
+
     // Drop a .mfpack anywhere on the window to open it.
     let unlistenDrop: (() => void) | undefined;
     getCurrentWebview()
@@ -53,6 +74,7 @@
 
     return () => {
       document.removeEventListener("click", onClick);
+      document.removeEventListener("contextmenu", onContext);
       removeZoom();
       unlistenDrop?.();
     };
@@ -99,8 +121,9 @@
       {:else if ui.route.page === "game"}
         {#key ui.route.game}<GamePage game={ui.route.game} />{/key}
       {:else if ui.route.page === "profile"}
-        {#key `${ui.route.game}/${ui.route.name}`}
-          <Profile game={ui.route.game} name={ui.route.name} initialTab={ui.route.tab} downloadOnOpen={ui.route.download} />
+        {#key `${ui.route.game}/${ui.route.name}/${ui.route.packFile ?? ""}`}
+          <Profile game={ui.route.game} name={ui.route.name} initialTab={ui.route.tab} downloadOnOpen={ui.route.download}
+            packFile={ui.route.packFile} />
         {/key}
       {:else if ui.route.page === "settings"}
         <Settings />
@@ -146,9 +169,41 @@
   <div class="dropzone"><div><Icon name="file" size={40} /><b>Drop a .mfpack to open it</b></div></div>
 {/if}
 
+<ContextMenu />
+
+{#if ui.mfpackChoice}
+  {@const c = ui.mfpackChoice}
+  <Modal title="Update a profile, or open as new?" onclose={() => (ui.mfpackChoice = null)} width={640}>
+    <p>
+      <b>{c.name}</b> ({c.mods} mods) looks like a newer version of
+      {c.matches.length === 1 ? "a profile you already have" : "profiles you already have"}.
+    </p>
+    <p class="small muted">
+      Updating changes that profile in place: the pack's mods follow the new pack, mods you added stay, and
+      anything that did not change is not downloaded again. You see every difference before anything changes.
+    </p>
+    <div class="col">
+      {#each c.matches as profile}
+        <button class="primary" onclick={() => updateFromMfpack(c.game, profile, c.path)}>
+          <Icon name="refresh" size={18} />Update “{profile}”
+        </button>
+      {/each}
+    </div>
+    {#snippet footer()}
+      <button class="ghost" onclick={() => (ui.mfpackChoice = null)}>Cancel</button>
+      <button onclick={() => openMfpackAsNew(c.path)}>Open as a new profile</button>
+    {/snippet}
+  </Modal>
+{/if}
+
 <div class="toasts">
   {#each ui.toasts as t (t.id)}
-    <div class="toast {t.level}">{t.text}</div>
+    <div class="toast {t.level}">
+      <span>{t.text}</span>
+      {#if t.action}
+        <button class="small primary" onclick={() => { t.action?.run(); dismissToast(t.id); }}>{t.action.label}</button>
+      {/if}
+    </div>
   {/each}
 </div>
 
@@ -208,7 +263,9 @@
     background: var(--raised); border: 1px solid var(--line-strong);
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
     animation: rise 0.15s ease-out;
+    display: flex; flex-direction: column; gap: 10px;
   }
+  .toast button { align-self: flex-start; }
   .toast.good { border-left: 4px solid var(--good); }
   .toast.warn { border-left: 4px solid var(--warn); }
   .toast.error { border-left: 4px solid var(--bad); }

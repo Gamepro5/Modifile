@@ -8,9 +8,17 @@
   let {
     view,
     available,
+    initialFile,
     onclose,
     ondone,
-  }: { view: ProfileView; available: string | null; onclose: () => void; ondone: () => void } = $props();
+  }: {
+    view: ProfileView;
+    available: string | null;
+    /// A pack file to read straight away (an .mfpack opened from outside).
+    initialFile?: string;
+    onclose: () => void;
+    ondone: () => void;
+  } = $props();
 
   let update = $state<PackUpdate | null>(null);
   // Profiles imported before packs were remembered have no origin; they can
@@ -25,8 +33,18 @@
       api.packUpdatePreview(view.game, view.name, source),
     )) ?? null;
   }
+  $effect(() => {
+    if (initialFile) read(initialFile);
+  });
+
   async function fromFile() {
-    const file = await open({ title: "Choose the newer pack file", filters: [{ name: "Modpacks", extensions: ["mrpack", "zip"] }] });
+    const file = await open({
+      title: "Choose the newer pack file",
+      filters: [
+        { name: "Modpacks", extensions: ["mfpack", "mrpack", "zip"] },
+        { name: "All files", extensions: ["*"] },
+      ],
+    });
     if (typeof file === "string") read(file);
   }
   async function apply() {
@@ -50,7 +68,12 @@
     {/if}
     <p class="small muted">
       Updating reads the new pack version and compares it with this profile. The pack's own mods follow the pack;
-      mods you added stay, and pack mods you removed or disabled stay that way. Nothing changes until you confirm.
+      mods you added stay, and pack mods you removed or disabled stay that way. Nothing changes until you confirm,
+      and mods that did not change are not downloaded again.
+    </p>
+    <p class="small muted">
+      Works with a newer <b>.mfpack</b> someone sent you as well as Modrinth and CurseForge pack files — the same
+      profile is updated in place, no new one is made.
     </p>
     <div class="row">
       {#if origin.updatable}
@@ -63,7 +86,7 @@
     </div>
   {:else}
     <div class="verdict">
-      <b>{update.from_version} → {update.to_version}</b>
+      <b>{update.from_version || "This profile"} → {update.to_version || "the new pack"}</b>
       {#if update.game_version}· Minecraft {update.game_version} · {loaderName(update.loader)} {update.loader_version ?? ""}{/if}
     </div>
     {#if update.added.length + update.removed.length + update.changed.length === 0}
@@ -86,12 +109,16 @@
         <div class="group"><span class="caps">Yours, kept · {update.yours.length}</span>
           {#each update.yours as id}<div class="small ellipsis">{titleOf(id)}</div>{/each}</div>
       {/if}
+      {#if update.kept_out.length}
+        <div class="group"><span class="caps">You took out, stays out · {update.kept_out.length}</span>
+          {#each update.kept_out as id}<div class="small ellipsis">{titleOf(id)}</div>{/each}</div>
+      {/if}
     </div>
   {/if}
 
   {#snippet footer()}
     <button class="ghost" onclick={onclose}>Close</button>
-    {#if update}<button class="primary" onclick={apply} disabled={isBusy("pack-apply")}>Update to {update.to_version}</button>{/if}
+    {#if update}<button class="primary" onclick={apply} disabled={isBusy("pack-apply")}>{update.to_version ? `Update to ${update.to_version}` : "Apply the new pack"}</button>{/if}
   {/snippet}
 </Modal>
 

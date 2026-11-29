@@ -376,8 +376,8 @@ impl Engine {
             .or_else(|| std::env::var("CURSEFORGE_API_KEY").ok())
             .filter(|k| !k.trim().is_empty());
 
-        // Opt-in, stored as a plain marker file so it is obvious and revocable.
-        let cf_direct = paths.curseforge_direct_file().exists();
+        // On by default; turning it off leaves a plain marker file.
+        let cf_direct = paths.curseforge_direct();
 
         // Likewise for "install mods that publish no source at all". This is
         // read here rather than set by each front end, because it was only the
@@ -485,7 +485,7 @@ impl Engine {
         self.curseforge = Some(crate::source::curseforge::CurseForge::new(
             http,
             key.to_string(),
-            self.paths.curseforge_direct_file().exists(),
+            self.paths.curseforge_direct(),
         ));
         Ok(())
     }
@@ -494,19 +494,20 @@ impl Engine {
         self.curseforge.is_some()
     }
 
-    /// Whether blocked CurseForge files are fetched from the CDN.
+    /// Whether blocked CurseForge files are fetched from the CDN. On by
+    /// default: a modpack with one FTB mod in it is otherwise unusable.
     pub fn curseforge_direct(&self) -> bool {
-        self.paths.curseforge_direct_file().exists()
+        self.paths.curseforge_direct()
     }
 
-    /// Turn that on or off. Stored as a marker file so the setting is obvious
-    /// on disk and trivially undone.
+    /// Turn that on or off. Off is stored as a marker file so the choice is
+    /// obvious on disk and trivially undone.
     pub fn set_curseforge_direct(&mut self, on: bool) -> Result<()> {
-        let marker = self.paths.curseforge_direct_file();
+        let marker = self.paths.curseforge_direct_off_file();
         if on {
-            crate::paths::write_atomic(&marker, b"on")?;
-        } else {
             std::fs::remove_file(&marker).ok();
+        } else {
+            crate::paths::write_atomic(&marker, b"off")?;
         }
         // Rebuild the client so the change takes effect without a restart.
         if let Some(key) = std::fs::read_to_string(self.paths.curseforge_key_file())
@@ -946,18 +947,29 @@ impl Engine {
                 let Some(cf) = &self.curseforge else {
                     return Err(Error::other(format!(
                         "{id} is on CurseForge, which needs an API key you obtain yourself. \
-                         Add one in Settings, or with `modifile auth --curseforge <key>`."
+                         Get one at {} and add it in Settings → Sources, or with \
+                         `modifile auth --curseforge <key>`.",
+                        crate::http::CURSEFORGE_KEY_URL
                     )));
                 };
                 // A pack named one exact file. Ask for that file rather than
                 // hoping it is still among the project's newest fifty.
                 if let Some(file_id) = file.and_then(|f| f.parse::<u64>().ok()) {
-                    let project = id.repo.parse::<u64>().map_err(|_| {
-                        Error::other(format!(
-                            "{id} is pinned to CurseForge file {file_id}, but its project \
-                             id is not numeric — the pin cannot be resolved."
-                        ))
-                    })?;
+                    // A mod added by name (`curseforge:ftb-quests-fabric`) has
+                    // a slug, not a number; the file itself says which
+                    // project it belongs to.
+                    let project = match id.repo.parse::<u64>() {
+                        Ok(project) => project,
+                        Err(_) => cf
+                            .files_by_id(&[file_id])
+                            .await?
+                            .into_iter()
+                            .find(|f| f.id == file_id && f.mod_id != 0)
+                            .map(|f| f.mod_id)
+                            .ok_or_else(|| {
+                                Error::NotFound(format!("CurseForge file {file_id} of {id}"))
+                            })?,
+                    };
                     return Ok((
                         vec![cf.release_for_file(project, file_id).await?],
                         cf.project(id, cf_game).await.unwrap_or(None),
@@ -2063,7 +2075,7 @@ impl Engine {
         let chosen = self.free_name(&bundle.game, wanted);
         let id = crate::profile::ProfileId::new(&bundle.game, &chosen);
 
-        let profile = bundle.to_profile(&chosen, pin_versions);
+        let profile = bundle.to_pack_profile(&chosen, pin_versions);
         profile.save(&self.paths.profile_file(&id))?;
         bundle.write_configs(&self.paths.profiles, &id)?;
         if let Some(icon) = &bundle.icon {
@@ -4478,14 +4490,14 @@ fn looks_like_old_bundle(path: &std::path::Path) -> bool {
 }
 
 fn curseforge_key_needed() -> Error {
-    Error::other(
+    Error::other(format!(
         "this modpack is built from CurseForge files, and fetching those needs an API key \
          you obtain yourself — Overwolf issues them after a human review and forbids \
-         sharing one, so an open-source binary cannot ship a working key. Add yours in \
-         Settings, or with `modifile auth --curseforge <key>`. Modrinth `.mrpack` packs \
-         need no key at all."
-            .to_string(),
-    )
+         sharing one, so an open-source binary cannot ship a working key. Get one at {} \
+         and add it in Settings → Sources, or with `modifile auth --curseforge <key>`. \
+         Modrinth `.mrpack` packs need no key at all.",
+        crate::http::CURSEFORGE_KEY_URL
+    ))
 }
 
 /// The store's handle for the pack version being imported, where the source

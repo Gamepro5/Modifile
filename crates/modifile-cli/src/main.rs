@@ -1384,17 +1384,18 @@ fn cmd_auth(
 ) -> Result<()> {
     // A setting, not a credential: handle it and stop.
     if let Some(on) = curseforge_direct {
-        let marker = paths.curseforge_direct_file();
+        // On by default; off is recorded with a marker file.
+        let marker = paths.curseforge_direct_off_file();
         if on {
-            modifile_core::paths::write_atomic(&marker, b"on")?;
-            println!("Direct CurseForge downloads: ON.");
+            std::fs::remove_file(&marker).ok();
+            println!("Direct CurseForge downloads: ON (the default).");
             println!(
-                "Files whose authors disabled third-party downloads will now be fetched \
-                 from the CDN. If Overwolf notices, the key you obtained is what gets \
-                 revoked — and that also costs you search and update checks."
+                "Files whose authors disabled third-party downloads are fetched from the \
+                 CDN. If Overwolf objects, the key you obtained is what gets revoked — and \
+                 that also costs you search and update checks."
             );
         } else {
-            std::fs::remove_file(&marker).ok();
+            modifile_core::paths::write_atomic(&marker, b"off")?;
             println!("Direct CurseForge downloads: OFF. Blocked mods will be reported, not fetched.");
         }
         return Ok(());

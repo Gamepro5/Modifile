@@ -45,6 +45,9 @@ pub struct PackUpdate {
     new_profile: Profile,
     #[serde(skip)]
     new_lock: Lock,
+    /// A `.mfpack`'s picture, which replaces the profile's on apply.
+    #[serde(skip)]
+    icon: Option<Vec<u8>>,
 }
 
 impl PackUpdate {
@@ -148,9 +151,42 @@ impl Engine {
                 ))
             }
         };
-        let (new_profile, new_lock, _) = self
-            .build_from_modpack(&source, Some(&profile.name), Some(&profile.game), report, true)
-            .await?;
+        // A Modifile pack is read as it is; a store modpack is resolved.
+        let mfpack = match &source {
+            ModpackSource::Path(path) => {
+                let named = path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("mfpack"));
+                if named {
+                    Some(crate::mfpack::read(path)?)
+                } else {
+                    // Renamed on the way through a chat client: still a pack
+                    // if it reads as one. A .mrpack does not, and falls through.
+                    crate::mfpack::read(path).ok()
+                }
+            }
+            _ => None,
+        };
+        let mut icon = None;
+        let (new_profile, new_lock) = match mfpack {
+            Some(bundle) => {
+                if bundle.game != profile.game {
+                    return Err(Error::other(format!(
+                        "that pack is for `{}`, and this profile is for `{}`",
+                        bundle.game, profile.game
+                    )));
+                }
+                icon = bundle.icon.clone();
+                // Pinned: the pack's author is saying which builds go together.
+                (bundle.to_pack_profile(&profile.name, true), Lock::default())
+            }
+            None => {
+                let (p, l, _) = self
+                    .build_from_modpack(&source, Some(&profile.name), Some(&profile.game), report, true)
+                    .await?;
+                (p, l)
+            }
+        };
         let new_origin = new_profile.origin.clone().unwrap_or_else(|| origin.clone());
 
         let mut update = PackUpdate {
@@ -172,6 +208,7 @@ impl Engine {
             loader_version: new_profile.loader_version.clone(),
             new_profile: new_profile.clone(),
             new_lock,
+            icon,
         };
 
         for new in new_profile.mods.iter().filter(|m| !is_pack_files(&m.id)) {
@@ -219,6 +256,7 @@ impl Engine {
             new_profile,
             new_lock,
             legacy,
+            icon,
             ..
         } = update;
         let old_origin = profile.origin.clone();
@@ -254,6 +292,13 @@ impl Engine {
         profile.game_version = new_profile.game_version.clone();
         profile.loader = new_profile.loader.clone();
         profile.loader_version = new_profile.loader_version.clone();
+        // The pack's new recommendation; a memory the user chose still wins.
+        if new_profile.launch.pack_memory_mb.is_some() {
+            profile.launch.pack_memory_mb = new_profile.launch.pack_memory_mb;
+        }
+        if let Some(icon) = &icon {
+            let _ = crate::icon::set(&self.paths, &profile.id(), icon);
+        }
         let mut origin = match (new_profile.origin.clone(), old_origin.clone()) {
             (Some(o), _) | (None, Some(o)) => o,
             (None, None) => return Err(Error::other("the new pack carries no name or version")),
@@ -347,6 +392,7 @@ mod tests {
             legacy: false,
             new_profile,
             new_lock: Lock::default(),
+            icon: None,
         };
         engine.apply_pack_update(&mut profile, update).unwrap();
 
@@ -358,6 +404,81 @@ mod tests {
         let origin = profile.origin.unwrap();
         assert_eq!(origin.version, "2.0");
         assert_eq!(origin.removed.len(), 1, "b stays out");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn bundle_with(mods: &[(&str, &str)], memory_mb: Option<u32>) -> crate::share::Bundle {
+        crate::share::Bundle {
+            mfpack: crate::mfpack::MFPACK_VERSION,
+            name: "Chiikawa".into(),
+            game: "minecraft".into(),
+            description: String::new(),
+            targets: Vec::new(),
+            game_version: Some("1.20.1".into()),
+            loader: Some("fabric".into()),
+            loader_version: Some("0.16.10".into()),
+            memory_mb,
+            mods: mods
+                .iter()
+                .map(|(slug, version)| crate::share::BundleMod {
+                    id: ModId::project(SourceKind::Modrinth, *slug),
+                    enabled: true,
+                    targets: None,
+                    version: Some((*version).into()),
+                    file: None,
+                    prerelease: false,
+                })
+                .collect(),
+            configs: Default::default(),
+            exported_by: "test".into(),
+            icon: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_newer_mfpack_updates_the_profile_in_place() {
+        let dir = std::env::temp_dir().join(format!("modifile-mfupdate-{}", crate::paths::now_millis()));
+        let paths = crate::paths::Paths::rooted(dir.join("data"));
+        paths.ensure().unwrap();
+        crate::install_bundled_packs(&paths).unwrap();
+        let engine = Engine::open(paths.clone(), None).unwrap();
+
+        // Version 1 arrives as a file and becomes a profile.
+        let v1 = bundle_with(&[("sodium", "1"), ("iris", "1"), ("old-thing", "1")], None);
+        let name = engine.import_profile(&v1, None, true).unwrap();
+        let id = crate::profile::ProfileId::new("minecraft", &name);
+        let mut profile = Profile::load(&paths.profile_file(&id)).unwrap();
+        // The player adds a mod of their own and takes one of the pack's out.
+        profile.add(ModEntry::new(ModId::project(SourceKind::Modrinth, "mine")));
+        profile.remove(&ModId::project(SourceKind::Modrinth, "iris"));
+        profile.save(&paths.profile_file(&id)).unwrap();
+
+        // Version 2: sodium moves on, old-thing goes, a new mod comes in, and
+        // the author now recommends 6 GB. iris is still in it.
+        let v2 = bundle_with(&[("sodium", "2"), ("iris", "1"), ("new-thing", "1")], Some(6144));
+        let file = dir.join("Chiikawa v2.mfpack");
+        crate::mfpack::write(&file, &v2).unwrap();
+
+        let update = engine
+            .preview_pack_update(&profile, Some(ModpackSource::Path(file)), None)
+            .await
+            .unwrap();
+        let names = |c: &[PackChange]| c.iter().map(|c| c.id.repo.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&update.added), ["new-thing"]);
+        assert_eq!(names(&update.removed), ["old-thing"]);
+        assert_eq!(names(&update.changed), ["sodium"]);
+        assert_eq!(update.kept_out.iter().map(|i| i.repo.clone()).collect::<Vec<_>>(), ["iris"]);
+        assert_eq!(update.yours.iter().map(|i| i.repo.clone()).collect::<Vec<_>>(), ["mine"]);
+
+        engine.apply_pack_update(&mut profile, update).unwrap();
+        let ids: Vec<String> = profile.mods.iter().map(|m| m.id.repo.clone()).collect();
+        assert_eq!(ids, ["sodium", "new-thing", "mine"], "same profile, pack followed, yours kept");
+        assert_eq!(
+            profile.find(&ModId::project(SourceKind::Modrinth, "sodium")).unwrap().pin.as_deref(),
+            Some("2")
+        );
+        assert_eq!(profile.launch.pack_memory_mb, Some(6144));
+        assert_eq!(profile.name, name, "no new profile was made");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

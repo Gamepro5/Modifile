@@ -7,13 +7,26 @@ import { api, type AppUpdate, type GameView } from "./api";
 export type Route =
   | { page: "home" }
   | { page: "game"; game: string }
-  | { page: "profile"; game: string; name: string; tab?: ProfileTab; download?: boolean }
+  | { page: "profile"; game: string; name: string; tab?: ProfileTab; download?: boolean; packFile?: string }
   | { page: "settings" };
 
 export type ProfileTab = "mods" | "add" | "installs" | "configs" | "activity";
 
 export interface LogLine { level: "info" | "good" | "warn" | "error"; text: string; at: number }
-export interface Toast { id: number; level: LogLine["level"]; text: string }
+export interface Toast { id: number; level: LogLine["level"]; text: string; action?: ToastAction }
+export interface ToastAction { label: string; run: () => void }
+
+/// A button for errors that have one obvious fix: a missing or refused
+/// CurseForge key, or GitHub's rate limit, both fixed in Settings → Sources.
+function actionFor(text: string): ToastAction | undefined {
+  if (/console\.curseforge\.com|CurseForge.*API key|API key.*CurseForge/i.test(text)) {
+    return { label: "Set up a CurseForge key", run: () => go({ page: "settings" }) };
+  }
+  if (/rate limit/i.test(text) && /github/i.test(text)) {
+    return { label: "Add a GitHub token", run: () => go({ page: "settings" }) };
+  }
+  return undefined;
+}
 
 export const ui = $state({
   route: { page: "home" } as Route,
@@ -29,7 +42,52 @@ export const ui = $state({
   appUpdate: null as AppUpdate | null,
   /// The version that was just installed over this one; restart to use it.
   appUpdated: null as string | null,
+  /// A `.mfpack` being opened that looks like a newer version of a profile
+  /// already here: update that one, or open it as a new profile?
+  mfpackChoice: null as MfpackChoice | null,
+  /// The right-click menu on screen, if any.
+  menu: null as ContextMenu | null,
 });
+
+export interface MenuItem {
+  label: string;
+  icon?: string;
+  danger?: boolean;
+  disabled?: boolean;
+  run: () => void;
+}
+/// `null` entries draw a separator.
+export interface ContextMenu { x: number; y: number; items: (MenuItem | null)[] }
+
+/// Show a right-click menu for whatever was clicked. Call it from an
+/// element's `oncontextmenu`; it replaces the browser's own menu.
+export function contextMenu(e: MouseEvent, items: (MenuItem | null)[]) {
+  e.preventDefault();
+  e.stopPropagation();
+  ui.menu = { x: e.clientX, y: e.clientY, items };
+}
+
+export function closeMenu() {
+  ui.menu = null;
+}
+
+/// Copy text, saying so.
+export async function copyText(text: string, what = "Copied") {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("good", `${what}.`);
+  } catch (e) {
+    toast("error", `Could not copy: ${e}`);
+  }
+}
+
+export interface MfpackChoice {
+  path: string;
+  game: string;
+  name: string;
+  mods: number;
+  matches: string[];
+}
 
 /// Look for a newer Modifile. `manual` says so out loud when there is none.
 export async function checkAppUpdate(manual = false) {
@@ -92,11 +150,17 @@ export function gameById(id: string): GameView | undefined {
 let toastId = 0;
 export function toast(level: Toast["level"], text: string, ms?: number) {
   const id = ++toastId;
-  ui.toasts.push({ id, level, text });
+  const action = level === "error" || level === "warn" ? actionFor(text) : undefined;
+  ui.toasts.push({ id, level, text, action });
   log(level, text);
   setTimeout(() => {
     ui.toasts = ui.toasts.filter((t) => t.id !== id);
-  }, ms ?? (level === "error" ? 9000 : 4500));
+    // An error with a fix to click stays long enough to read and click it.
+  }, ms ?? (action ? 20000 : level === "error" ? 9000 : 4500));
+}
+
+export function dismissToast(id: number) {
+  ui.toasts = ui.toasts.filter((t) => t.id !== id);
 }
 
 export function log(level: LogLine["level"], text: string) {
@@ -136,9 +200,34 @@ export async function openLink(url: string) {
   }
 }
 
-/// Open a Modifile `.mfpack` as a new profile, then go to it and fetch its
-/// mods. Works from any page: the pack says which game it is for.
+/// Open a Modifile `.mfpack`. When a profile here looks like an earlier
+/// version of the same pack, ask whether to update it in place first —
+/// otherwise it becomes a new profile. Works from any page: the pack says
+/// which game it is for.
 export async function openMfpack(path: string) {
+  let info: Awaited<ReturnType<typeof api.mfpackInfo>> | null = null;
+  try {
+    info = await api.mfpackInfo(path);
+  } catch {
+    // Unreadable: the import below reports why, in its own words.
+  }
+  if (info && info.matches.length) {
+    ui.mfpackChoice = { path, ...info };
+    return;
+  }
+  await openMfpackAsNew(path);
+}
+
+/// Update an existing profile from a `.mfpack`: open it with the pack update
+/// already read, so the differences are on screen to confirm.
+export function updateFromMfpack(game: string, name: string, path: string) {
+  ui.mfpackChoice = null;
+  go({ page: "profile", game, name, packFile: path });
+}
+
+/// Open a `.mfpack` as a new profile, then go to it and fetch its mods.
+export async function openMfpackAsNew(path: string) {
+  ui.mfpackChoice = null;
   const done = await run("open-mfpack", "Opening the pack", () => api.importMfpack(path, false));
   if (!done) return;
   await refreshGames();
