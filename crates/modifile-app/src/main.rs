@@ -1979,6 +1979,18 @@ async fn app_update_install(state: State<'_, App>) -> Res<String> {
     .await
 }
 
+/// Called by the page once it has drawn and loaded the game list. Does
+/// nothing unless `MODIFILE_SMOKE_TEST` is set, in which case reaching here is
+/// the proof CI wants — webview up, script running, backend answering — and
+/// the app exits 0. A release is not built from anything that fails it.
+#[tauri::command]
+fn smoke_done(app: AppHandle) {
+    if std::env::var_os("MODIFILE_SMOKE_TEST").is_some() {
+        println!("modifile smoke test: the window loaded");
+        app.exit(0);
+    }
+}
+
 /// Start the (now updated) program again and close this one.
 #[tauri::command]
 fn relaunch(app: AppHandle) -> Res<()> {
@@ -2143,6 +2155,7 @@ fn main() {
             app_update_check,
             app_update_install,
             relaunch,
+            smoke_done,
         ])
         .run(tauri::generate_context!())
         .expect("running Modifile");

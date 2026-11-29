@@ -92,22 +92,24 @@ jobs:
       # The Linux release is an AppImage (see release.yml). Build it and start
       # it here too, so a bundle that would not open is caught on the commit
       # that broke it rather than when a release is cut.
-      - name: Build and start the Linux AppImage
+      - name: Build the Linux AppImage
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          set -uo pipefail
-          ( cd crates/modifile-app && ./ui/node_modules/.bin/tauri build --ci --bundles appimage -- --locked ) || exit 1
-          app=$(ls target/release/bundle/appimage/*.AppImage | head -1)
-          cp "$app" modifile-gui && chmod +x modifile-gui
+          ( cd crates/modifile-app && ./ui/node_modules/.bin/tauri build --ci --bundles appimage -- --locked )
+          cp target/release/bundle/appimage/*.AppImage modifile-gui
+          chmod +x modifile-gui
           ls -l modifile-gui
           ./modifile-gui --appimage-version || true
-          export HOME="$RUNNER_TEMP/smoke-home" && mkdir -p "$HOME"
-          xvfb-run -a timeout 25 ./modifile-gui > smoke.log 2>&1
-          code=$?
-          tail -40 smoke.log
-          if [ "$code" -ne 124 ]; then
-            echo "::error::The AppImage exited with code $code instead of staying open."
-            exit 1
-          fi
-          echo "The AppImage started and stayed up."
+
+      # The app has to open its window and load the game list; see the script.
+      - name: Start the Linux AppImage
+        if: runner.os == 'Linux'
+        run: bash .github/smoke-test.sh ./modifile-gui
+
+      - name: Start the Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --locked -p modifile-app
+          ./.github/smoke-test.ps1 target/debug/modifile-app.exe
