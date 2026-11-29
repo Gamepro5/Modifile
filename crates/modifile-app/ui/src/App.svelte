@@ -16,7 +16,11 @@
   let logOpen = $state(false);
   let dragging = $state(false);
   onMount(() => {
-    refreshGames();
+    // The game list arriving means the page, its script and the backend all
+    // work; CI's smoke test waits for exactly that (no-op outside CI).
+    refreshGames().then(() => {
+      if (ui.games.length) api.smokeDone().catch(() => {});
+    });
     startupAppUpdate();
     const removeZoom = installZoom();
     // Web links open in the browser, never inside this window.

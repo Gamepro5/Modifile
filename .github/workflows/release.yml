@@ -251,25 +251,18 @@ jobs:
             ls -l target/release/modifile-gui
           fi
 
-      # Start the Linux build exactly as a user would get it — the AppImage
-      # under the name modifile-gui — and fail the release if it dies instead
-      # of opening a window. Still running after 25 s is a pass. This is what
-      # stands between a broken bundle and every Linux install's next update.
-      - name: Smoke-test the Linux app
+      # Start the app exactly as users will get it and require it to open its
+      # window and load the game list (see the scripts). This is what stands
+      # between a broken build and every install's next self-update: a
+      # failure here stops the release before anything is uploaded.
+      - name: Start the Linux app
         if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -uo pipefail
-          ./target/release/modifile-gui --appimage-version || true
-          export HOME="$RUNNER_TEMP/smoke-home" && mkdir -p "$HOME"
-          xvfb-run -a timeout 25 ./target/release/modifile-gui > smoke.log 2>&1
-          code=$?
-          tail -40 smoke.log
-          if [ "$code" -ne 124 ]; then
-            echo "::error::The AppImage exited with code $code instead of staying open."
-            exit 1
-          fi
-          echo "The AppImage started and stayed up."
+        run: bash .github/smoke-test.sh ./target/release/modifile-gui
+
+      - name: Start the Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/smoke-test.ps1 target/release/modifile-gui.exe
 
       - name: Package
         shell: bash

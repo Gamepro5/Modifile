@@ -361,6 +361,7 @@ export const api = {
   appUpdateCheck: () => call<AppUpdate | null>("app_update_check"),
   appUpdateInstall: () => call<string>("app_update_install"),
   relaunch: () => call<void>("relaunch"),
+  smokeDone: () => call<void>("smoke_done"),
   setProfileIcon: (game: string, name: string, path: string | null) =>
     call<void>("set_profile_icon", { game, name, path }),
 };
