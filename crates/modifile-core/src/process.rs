@@ -49,7 +49,15 @@ pub fn find_running(root: &Path, names: &[String]) -> Option<RunningGame> {
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
 
     for (pid, process) in system.processes() {
-        let name = process.name().to_string_lossy().to_string();
+        // The executable's own file name first: Linux cuts a process's name
+        // to 15 characters, so `valheim_server.x86_64` is reported as
+        // `valheim_server.` and never matched the pack's name.
+        let exe_name = process
+            .exe()
+            .and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().to_string());
+        let short_name = process.name().to_string_lossy().to_string();
+        let name = exe_name.clone().unwrap_or_else(|| short_name.clone());
 
         let under = |p: Option<&Path>| -> bool {
             p.and_then(|p| p.canonicalize().ok())
@@ -70,7 +78,10 @@ pub fn find_running(root: &Path, names: &[String]) -> Option<RunningGame> {
             continue;
         }
 
-        if names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+        if names
+            .iter()
+            .any(|n| name_matches(n, exe_name.as_deref(), &short_name))
+        {
             // A second copy of the game elsewhere should not block this one —
             // but if the OS will not tell us the path, trust the name.
             if in_folder || !path_known {
@@ -85,10 +96,48 @@ pub fn find_running(root: &Path, names: &[String]) -> Option<RunningGame> {
     None
 }
 
+/// Linux's limit on a process name (`TASK_COMM_LEN` minus the terminator).
+const COMM_LEN: usize = 15;
+
+/// Whether a declared executable name is this process.
+///
+/// Checked against the executable's file name when the OS reports it, and the
+/// process name otherwise — which on Linux may be the declared name cut to 15
+/// characters, so a name exactly that long matches as a prefix.
+fn name_matches(declared: &str, exe_name: Option<&str>, short_name: &str) -> bool {
+    if exe_name.is_some_and(|e| e.eq_ignore_ascii_case(declared)) {
+        return true;
+    }
+    if short_name.eq_ignore_ascii_case(declared) {
+        return true;
+    }
+    // The truncated form only stands in when the full name is unknown.
+    exe_name.is_none()
+        && short_name.chars().count() == COMM_LEN
+        && declared.len() > COMM_LEN
+        && declared
+            .get(..short_name.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(short_name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn long_linux_names_still_match() {
+        // What Linux reports for valheim_server.x86_64 when the path is unknown.
+        assert!(name_matches("valheim_server.x86_64", None, "valheim_server."));
+        // With the path known, the full file name decides.
+        assert!(name_matches("valheim_server.x86_64", Some("valheim_server.x86_64"), "valheim_server."));
+        // A short name is not a prefix match for a longer one.
+        assert!(!name_matches("valheim_server.x86_64", None, "valheim"));
+        // An unrelated process that happens to share 15 characters but whose
+        // full name is known and different does not match.
+        assert!(!name_matches("valheim_server.x86_64", Some("valheim_server.old"), "valheim_server."));
+        assert!(name_matches("Wow.exe", Some("Wow.exe"), "Wow.exe"));
+    }
 
     fn this_exe() -> (PathBuf, String) {
         let exe = std::env::current_exe().unwrap();
