@@ -79,10 +79,15 @@ jobs:
           key: ci-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: ci-${{ runner.os }}-
 
-      # --workspace includes modifile-app (outside default-members), so this
-      # compiles the Tauri app as well as testing everything.
+      # Two invocations, not one --workspace: on Linux the egui window and the
+      # Tauri app want the file-dialog crate (rfd) in incompatible modes —
+      # xdg-portal versus gtk3 — and one cargo command unifies features across
+      # everything it builds, which rfd refuses outright. Built apart, each
+      # gets its own. The release never builds them together either.
       - name: Test
-        run: cargo test --workspace --locked
+        run: |
+          cargo test --locked -p modifile-core -p modifile-cli -p modifile-app
+          cargo test --locked -p modifile-gui
 
       # The Linux release is an AppImage (see release.yml). Build it and start
       # it here too, so a bundle that would not open is caught on the commit
