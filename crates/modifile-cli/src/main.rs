@@ -2838,6 +2838,9 @@ async fn cmd_search(engine: &Engine, query: &str, profile: Option<&str>) -> Resu
             facts.push(src.clone());
         }
         println!("    {}", facts.join("  ·  "));
+        for other in &hit.also {
+            println!("    also {}  ·  {}", other.id, other.own_popularity());
+        }
         println!();
     }
 

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, bytes, type ModRow, type ProfileView, type Summary, type SyncResult, type VersionRow } from "./api";
-  import { run, toast, openLink, contextMenu, copyText, openImages, type Progress } from "./state.svelte";
+  import { run, toast, openLink, contextMenu, copyText, openImages, blockedByGame, type Progress } from "./state.svelte";
   import ProgressBar from "./ProgressBar.svelte";
   import Icon from "./Icon.svelte";
   import Thumb from "./Thumb.svelte";
@@ -86,16 +86,20 @@
   }
 
   async function setEnabled(ids: string[], on: boolean) {
+    if (blockedByGame(view.game, view.name)) return;
     await run("mods-edit", on ? "Enabling" : "Disabling", () => api.setEnabled(view.game, view.name, ids, on));
     onchange();
     if (on) ondownload();
   }
   async function setSide(ids: string[], side: string) {
+    if (blockedByGame(view.game, view.name)) return;
     await run("mods-edit", "Changing side", () => api.setSide(view.game, view.name, ids, side));
     onchange();
   }
   async function remove(ids: string[]) {
+    if (blockedByGame(view.game, view.name)) return;
     const orphans = await run("mods-edit", "Removing", () => api.removeMods(view.game, view.name, ids));
+    if (orphans === undefined) return;
     selected = new Set();
     if (focus && ids.includes(focus)) focus = null;
     onchange();
@@ -135,6 +139,7 @@
   /// Stand a file in for a mod that cannot be downloaded: the file replaces
   /// it, keeping whether it was on and which side it runs on.
   async function useFileInstead(id: string) {
+    if (blockedByGame(view.game, view.name)) return;
     const { open } = await import("@tauri-apps/plugin-dialog");
     const file = await open({
       title: "Choose the mod file to use instead",
@@ -150,7 +155,8 @@
   }
 
   async function pin(id: string, version: string | null) {
-    await run("mods-edit", "Choosing version", () => api.setPin(view.game, view.name, id, version));
+    if (blockedByGame(view.game, view.name)) return;
+    if (await run("mods-edit", "Choosing version", () => api.setPin(view.game, view.name, id, version)) === undefined) return;
     onchange();
     if (version) {
       toast("good", `Held at ${version}. Downloading it now.`);

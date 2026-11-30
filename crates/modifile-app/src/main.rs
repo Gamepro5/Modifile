@@ -107,6 +107,41 @@ fn apply_own(app: &AppHandle, engine: &Engine, paths: &Paths, game: &str, name: 
     let _ = engine.refresh_launcher_profile(pack, &profile);
 }
 
+/// The game running from a folder this profile's mods are in, if any, said
+/// in a way that can be shown as is. A folder only counts when the profile is
+/// in it: its own folder, or the shared game folder while it is the active one.
+fn running_in(engine: &Engine, pack: &CompiledPack, profile: &Profile) -> Option<String> {
+    if pack.pack.running.allow_changes {
+        return None;
+    }
+    engine.sites(pack, profile).into_iter().find_map(|site| {
+        let dir = site.dir.as_deref().filter(|d| d.is_dir())?;
+        let ours = site.is_own()
+            || engine
+                .manifest(pack.id(), &site.target.id)
+                .ok()
+                .flatten()
+                .is_some_and(|m| m.active && m.profile == profile.name);
+        if !ours {
+            return None;
+        }
+        Engine::running(&site.target, dir).map(|found| format!("{} is running ({found})", site.target.name))
+    })
+}
+
+/// Refuse a change to a profile's mods while its game is running, before
+/// anything is saved. Saving first and failing to apply it afterwards left
+/// the change made but not in the game, with nothing to try again.
+fn refuse_while_running(engine: &Engine, pack: &CompiledPack, profile: &Profile) -> Res<()> {
+    match running_in(engine, pack, profile) {
+        Some(what) => Err(format!(
+            "{what}. Close the game before changing this profile's mods: changing them under a \
+             running game can crash it or damage a world. Nothing was changed."
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Push a line to the activity panel.
 fn say(app: &AppHandle, level: &str, text: impl Into<String>) {
     let _ = app.emit(
@@ -277,9 +312,18 @@ struct Sidebar {
     pinned: Vec<String>,
     #[serde(default)]
     unpinned: Vec<String>,
+    /// The order games were dragged into, on the side bar and the home page
+    /// alike. Games not in it follow, by name.
+    #[serde(default)]
+    order: Vec<String>,
 }
 
 impl Sidebar {
+    /// Where a game goes in the list: its dragged place, or after all of them.
+    fn place(&self, game: &str) -> usize {
+        self.order.iter().position(|g| g == game).unwrap_or(usize::MAX)
+    }
+
     fn load(paths: &Paths) -> Self {
         std::fs::read(paths.sidebar_file())
             .ok()
@@ -609,6 +653,8 @@ async fn list_games(state: State<'_, App>) -> Res<Vec<GameView>> {
             profiles: cards,
         });
     }
+    // Stable, so games never dragged keep their order by name.
+    out.sort_by_key(|g| sidebar.place(&g.id));
     Ok(out)
 }
 
@@ -868,10 +914,16 @@ async fn rename_profile(state: State<'_, App>, game: String, name: String, to: S
 }
 
 #[tauri::command(rename_all = "snake_case")]
-async fn delete_profile(app: AppHandle, state: State<'_, App>, game: String, name: String) -> Res<()> {
+async fn delete_profile(app: AppHandle, state: State<'_, App>, game: String, name: String, downloads: bool) -> Res<()> {
     let engine = state.engine.read().await;
     let pack = pack_of(&engine, &game)?;
     let id = pid(&game, &name);
+    // Read before the lock goes with the profile: which downloads were its.
+    let mine: std::collections::HashSet<String> = if downloads {
+        Lock::load(&state.paths.lock_file(&id)).map_err(err)?.store_keys()
+    } else {
+        Default::default()
+    };
     // Take it out of the game folder first, as the user would have had to.
     for (target, _) in engine.targets(pack, &load_profile(&state.paths, &game, &name)?) {
         if let Ok(Some(m)) = engine.manifest(&game, &target.id) {
@@ -884,6 +936,21 @@ async fn delete_profile(app: AppHandle, state: State<'_, App>, game: String, nam
     }
     engine.delete_profile(&id).map_err(err)?;
     say(&app, "info", format!("Deleted {name}."));
+    if downloads {
+        // Only what no other profile still uses; shared downloads stay.
+        match engine.forget_unreferenced(&mine) {
+            Ok((count, bytes)) => say(
+                &app,
+                "good",
+                format!(
+                    "Deleted {count} of its downloads ({:.1} MB). {} were shared with other profiles and stay.",
+                    bytes as f64 / 1_048_576.0,
+                    mine.len().saturating_sub(count)
+                ),
+            ),
+            Err(e) => say(&app, "warn", format!("The profile is deleted, but its downloads could not be cleared: {e}")),
+        }
+    }
     Ok(())
 }
 
@@ -1034,6 +1101,7 @@ async fn add_mod(
     let engine = state.engine.read().await;
     let pack = pack_of(&engine, &game)?;
     let mut profile = load_profile(&state.paths, &game, &name)?;
+    refuse_while_running(&engine, pack, &profile)?;
     let id: ModId = id.parse().map_err(err)?;
     let outcome = engine.add_mod(pack, &mut profile, id, true).await.map_err(err)?;
     save_profile(&state.paths, &profile)?;
@@ -1065,6 +1133,7 @@ async fn add_file(
     let engine = state.engine.read().await;
     let pack = pack_of(&engine, &game)?;
     let mut profile = load_profile(&state.paths, &game, &name)?;
+    refuse_while_running(&engine, pack, &profile)?;
     let lock_path = state.paths.lock_file(&profile.id());
     let mut lock = Lock::load(&lock_path).map_err(err)?;
 
@@ -1103,13 +1172,14 @@ async fn add_file(
 /// Remove a mod. Returns libraries nothing needs any more, to offer next.
 #[tauri::command(rename_all = "snake_case")]
 async fn remove_mods(app: AppHandle, state: State<'_, App>, game: String, name: String, ids: Vec<String>) -> Res<Vec<String>> {
+    let engine = state.engine.read().await;
     let mut profile = load_profile(&state.paths, &game, &name)?;
+    refuse_while_running(&engine, pack_of(&engine, &game)?, &profile)?;
     for id in ids {
         let id: ModId = id.parse().map_err(err)?;
         profile.remove(&id);
     }
     save_profile(&state.paths, &profile)?;
-    let engine = state.engine.read().await;
     apply_own(&app, &engine, &state.paths, &game, &name);
     Ok(profile
         .orphaned_dependencies()
@@ -1120,14 +1190,15 @@ async fn remove_mods(app: AppHandle, state: State<'_, App>, game: String, name: 
 
 #[tauri::command(rename_all = "snake_case")]
 async fn set_enabled(app: AppHandle, state: State<'_, App>, game: String, name: String, ids: Vec<String>, enabled: bool) -> Res<()> {
+    let engine = state.engine.read().await;
     let mut profile = load_profile(&state.paths, &game, &name)?;
+    refuse_while_running(&engine, pack_of(&engine, &game)?, &profile)?;
     for entry in &mut profile.mods {
         if ids.contains(&entry.id.to_string()) {
             entry.enabled = enabled;
         }
     }
     save_profile(&state.paths, &profile)?;
-    let engine = state.engine.read().await;
     apply_own(&app, &engine, &state.paths, &game, &name);
     Ok(())
 }
@@ -1150,6 +1221,7 @@ async fn set_side(app: AppHandle, state: State<'_, App>, game: String, name: Str
         _ => None,
     };
     let mut profile = load_profile(&state.paths, &game, &name)?;
+    refuse_while_running(&engine, pack, &profile)?;
     for entry in &mut profile.mods {
         if ids.contains(&entry.id.to_string()) {
             entry.targets = targets.clone();
@@ -1162,7 +1234,9 @@ async fn set_side(app: AppHandle, state: State<'_, App>, game: String, name: Str
 
 #[tauri::command(rename_all = "snake_case")]
 async fn set_pin(state: State<'_, App>, game: String, name: String, id: String, pin: Option<String>) -> Res<()> {
+    let engine = state.engine.read().await;
     let mut profile = load_profile(&state.paths, &game, &name)?;
+    refuse_while_running(&engine, pack_of(&engine, &game)?, &profile)?;
     if let Some(entry) = profile.mods.iter_mut().find(|m| m.id.to_string() == id) {
         entry.pin = pin.filter(|p| !p.is_empty());
         // A chosen version is a different file than a pack's pinned one.
@@ -1830,6 +1904,24 @@ async fn set_game_pinned(state: State<'_, App>, game: String, pinned: Option<boo
     sidebar.save(&state.paths)
 }
 
+/// Whether the game is running with this profile's mods in it, said as a
+/// sentence; `None` when mods can be changed. Polled while a profile is open.
+#[tauri::command(rename_all = "snake_case")]
+async fn profile_running(state: State<'_, App>, game: String, name: String) -> Res<Option<String>> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    Ok(running_in(&engine, pack, &profile))
+}
+
+/// The order games are shown in, as dragged: every game id, first to last.
+#[tauri::command(rename_all = "snake_case")]
+async fn set_game_order(state: State<'_, App>, order: Vec<String>) -> Res<()> {
+    let mut sidebar = Sidebar::load(&state.paths);
+    sidebar.order = order;
+    sidebar.save(&state.paths)
+}
+
 /// Add a game from a pack file someone wrote. It is pinned, since adding it
 /// is about as clear a sign as there is that you play it.
 #[tauri::command(rename_all = "snake_case")]
@@ -1871,6 +1963,23 @@ struct Hit {
     installable: Option<bool>,
     icon_url: Option<String>,
     author: Option<String>,
+    /// Sorting by popularity: the unit first (downloads, then likes, then
+    /// stars), then the count, since the units do not compare.
+    popular_rank: u8,
+    popular_count: u64,
+    /// The newest change on any site it is on (RFC 3339).
+    updated: Option<String>,
+    /// The same project on other sites; this hit is the one Modifile prefers.
+    also: Vec<AlsoHit>,
+}
+
+#[derive(Serialize)]
+struct AlsoHit {
+    id: String,
+    source: &'static str,
+    popularity: String,
+    installable: Option<bool>,
+    web_url: String,
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1895,6 +2004,20 @@ async fn search(
         .into_iter()
         .map(|h| Hit {
             popularity: h.popularity(),
+            popular_rank: h.popularity_count().1 as u8,
+            popular_count: h.popularity_count().0,
+            updated: h.newest_update().map(str::to_string),
+            also: h
+                .also
+                .iter()
+                .map(|a| AlsoHit {
+                    id: a.id.to_string(),
+                    source: a.id.kind.label(),
+                    popularity: a.own_popularity(),
+                    installable: a.installable,
+                    web_url: a.id.web_url(),
+                })
+                .collect(),
             title: h.label(),
             id: h.id.to_string(),
             source: h.id.kind.label(),
@@ -2027,6 +2150,13 @@ async fn pack_update_preview(
 
 #[tauri::command(rename_all = "snake_case")]
 async fn pack_update_apply(app: AppHandle, state: State<'_, App>, game: String, name: String) -> Res<()> {
+    {
+        // Checked before the read update is taken, so it is still there to
+        // apply once the game is closed.
+        let engine = state.engine.read().await;
+        let profile = load_profile(&state.paths, &game, &name)?;
+        refuse_while_running(&engine, pack_of(&engine, &game)?, &profile)?;
+    }
     let update = state
         .pending_updates
         .lock()
@@ -2460,6 +2590,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             list_games,
             set_game_pinned,
+            set_game_order,
+            profile_running,
             other_profiles,
             inspect_other_profile,
             migrate_profile,

@@ -7,8 +7,10 @@
   // thing that otherwise only shows up later, as downloads that fail.
   import { onMount, untrack } from "svelte";
   import { api, GITHUB_TOKEN_URL, CURSEFORGE_KEY_URL, type Settings } from "./api";
-  import { ui, closeTutorial, go, openLink, run, toast, isBusy, type Route } from "./state.svelte";
+  import { ui, closeTutorial, go, openLink, run, toast, isBusy, type Route, type Tour } from "./state.svelte";
   import Icon from "./Icon.svelte";
+
+  let { tour = "main" }: { tour?: Tour } = $props();
 
   type Step =
     | { kind: "card"; id: "welcome" | "keys" | "done" }
@@ -17,20 +19,41 @@
   // Where the tour started, to come back to at the end.
   const startRoute: Route = $state.snapshot(ui.route) as Route;
 
+  // The Add a game page's own tour: four things on one page.
+  const addGameSteps: Step[] = [
+    {
+      kind: "spot", target: "addgame-search", route: { page: "add-game" }, title: "Find your game",
+      text: "Every game Modifile already knows is listed here. Type to narrow it down.",
+    },
+    {
+      kind: "spot", target: "addgame-list", route: { page: "add-game" }, title: "Add it to your side bar",
+      text: "Press Add, and the game goes on your side bar. Games found on this PC are already there.",
+    },
+    {
+      kind: "spot", target: "addgame-pack", route: { page: "add-game" }, title: "Not in the list?",
+      text: "Modifile learns a new game from a game pack: a small .toml file that says where the game keeps its mods. Add one here.",
+    },
+    {
+      kind: "spot", target: "rail", route: { page: "add-game" }, title: "Your side bar",
+      text: "Drag games up and down to change their order. Right-click one to take it off.",
+    },
+  ];
+
   const firstGame = $derived(ui.games.find((g) => g.pinned) ?? ui.games[0]);
   const firstProfile = $derived(
     ui.games.flatMap((g) => g.profiles.map((p) => ({ game: g.id, name: p.name })))[0],
   );
 
   const steps = $derived.by((): Step[] => {
+    if (tour === "add-game") return addGameSteps;
     const out: Step[] = [{ kind: "card", id: "welcome" }, { kind: "card", id: "keys" }];
     out.push({
       kind: "spot", target: "rail", route: { page: "home" }, title: "Your games",
-      text: "The games found on this PC. Click one to see its profiles. Right-click one you don't play to unpin it.",
+      text: "The games found on this PC. Click one to see its profiles, or drag it to move it. Right-click one you don't play to unpin it.",
     });
     out.push({
-      kind: "spot", target: "more", route: { page: "home" }, title: "Every other game",
-      text: "All supported games are here. Pin more, search, or add your own from a .toml file.",
+      kind: "spot", target: "more", route: { page: "home" }, title: "Add a game",
+      text: "Put another game on your side bar, or add one Modifile doesn't know yet. It has its own short tour.",
     });
     out.push({
       kind: "spot", target: "migrate", route: { page: "home" }, title: "Coming from another app?",
@@ -187,7 +210,7 @@
   // --- moving through it ----------------------------------------------------
   function finish() {
     closeTutorial();
-    go(startRoute);
+    if (tour === "main") go(startRoute);
   }
   function next() {
     if (last) finish();
@@ -316,7 +339,7 @@
       {#if !last}<button class="ghost small" onclick={finish}>Skip tour</button>{/if}
       {#if index > 0}<button class="small" onclick={back}><Icon name="back" size={16} />Back</button>{/if}
       <button class="primary small" onclick={next}>
-        {#if last}Start using Modifile{:else if step.kind === "card" && step.id === "keys" && keysMissing}Skip for now{:else}Next{/if}
+        {#if last && tour !== "main"}Got it{:else if last}Start using Modifile{:else if step.kind === "card" && step.id === "keys" && keysMissing}Skip for now{:else}Next{/if}
         {#if !last}<Icon name="chevron" size={16} />{/if}
       </button>
     </div>

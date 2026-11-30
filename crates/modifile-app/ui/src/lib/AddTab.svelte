@@ -1,7 +1,7 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
-  import { api, loaderName, type AddOutcome, type Details, type GameView, type Hit, type ProfileView } from "./api";
-  import { run, toast, isBusy, openLink, contextMenu, copyText, openImages } from "./state.svelte";
+  import { api, ago, loaderName, type AddOutcome, type Details, type GameView, type Hit, type ProfileView } from "./api";
+  import { ui, run, toast, isBusy, openLink, contextMenu, copyText, openImages, blockedByGame } from "./state.svelte";
   import Icon from "./Icon.svelte";
   import Thumb from "./Thumb.svelte";
 
@@ -27,6 +27,23 @@
     [view.game_version, view.loader ? loaderName(view.loader) : null].filter(Boolean).join(" · "),
   );
 
+  // The order results came back in is each site's own idea of relevance.
+  // The other two are the quickest signs of whether a mod is any good.
+  type Sort = "match" | "popular" | "updated";
+  let sort = $state<Sort>("match");
+  const shown = $derived.by(() => {
+    if (sort === "match") return hits;
+    const list = [...hits];
+    if (sort === "popular") list.sort((a, b) => b.popular_rank - a.popular_rank || b.popular_count - a.popular_count);
+    else list.sort((a, b) => (b.updated ?? "").localeCompare(a.updated ?? ""));
+    return list;
+  });
+
+  /// The id this profile has the mod under, whichever site it came from.
+  function owned(hit: Hit): string | undefined {
+    return [hit.id, ...hit.also.map((a) => a.id)].find((id) => have.has(id));
+  }
+
   async function search() {
     if (!query.trim()) return;
     const found = await run("browse", "Searching", () =>
@@ -48,7 +65,11 @@
       .finally(() => (loadingDetails = false));
   });
 
+  /// The game is running with this profile's mods in it: nothing can be added.
+  const locked = $derived(!!ui.running[`${view.game}/${view.name}`]);
+
   async function add(id: string) {
+    if (blockedByGame(view.game, view.name)) return;
     const outcome = await run(`add-${id}`, "Adding mod", () => api.addMod(view.game, view.name, id));
     if (!outcome) return;
     lastAdd = outcome;
@@ -65,6 +86,7 @@
   }
 
   async function addFile() {
+    if (blockedByGame(view.game, view.name)) return;
     const file = await open({ title: "Choose a mod file", filters: [{ name: "Mods", extensions: ["jar", "zip", "dll"] }] });
     if (typeof file !== "string") return;
     const added = await run("add-file", "Adding file", () => api.addFile(view.game, view.name, file));
@@ -83,13 +105,20 @@
       </div>
       <button class="primary" onclick={search} disabled={!query.trim()}>Search</button>
     </div>
-    {#if target}
-      <div class="scope small muted">Showing only mods with a build for <b class="good">{target}</b>.</div>
-    {/if}
+    <div class="scope small muted">
+      <span class="grow">{#if target}Showing only mods with a build for <b class="good">{target}</b>.{/if}</span>
+      <div class="seg" title="Sort the results">
+        <button class:on={sort === "match"} onclick={() => (sort = "match")}>Best match</button>
+        <button class:on={sort === "popular"} onclick={() => (sort = "popular")}>Most popular</button>
+        <button class:on={sort === "updated"} onclick={() => (sort = "updated")}>Recently updated</button>
+      </div>
+    </div>
 
     <div class="hits scroll">
-      {#each hits as hit (hit.id)}
-        {@const added = have.has(hit.id)}
+      {#each shown as hit (hit.id)}
+        {@const mine = owned(hit)}
+        {@const added = !!mine}
+        {@const when = ago(hit.updated)}
         <div class="hit" class:focus={focus?.id === hit.id} role="button" tabindex="0"
           onclick={() => (focus = hit)} onkeydown={(e) => e.key === "Enter" && (focus = hit)}
           oncontextmenu={(e) => contextMenu(e, [
@@ -103,11 +132,18 @@
           ])}>
           <Thumb src={hit.icon_url} label={hit.title} size={50} />
           <div class="grow col" style="gap:1px;min-width:0">
-            <div class="row"><b class="ellipsis">{hit.title}</b><span class="tiny faint">{hit.source}</span></div>
+            <div class="row">
+              <b class="ellipsis">{hit.title}</b><span class="tiny faint">{hit.source}</span>
+              {#if hit.also.length}
+                <span class="chip tiny" title="The same mod on {hit.also.map((a) => a.source).join(' and ')}. Shown once, from {hit.source}.">
+                  also on {hit.also.map((a) => a.source).join(", ")}
+                </span>
+              {/if}
+            </div>
             <span class="small muted ellipsis">{hit.description}</span>
-            <span class="tiny faint">{hit.author ? `${hit.author} · ` : ""}{hit.popularity}</span>
+            <span class="tiny faint">{hit.author ? `${hit.author} · ` : ""}{hit.popularity}{when ? ` · updated ${when}` : ""}</span>
           </div>
-          {#if added && downloaded.has(hit.id)}
+          {#if added && mine && downloaded.has(mine)}
             <span class="chip good"><Icon name="check" size={14} />added</span>
           {:else if added && downloading}
             <span class="chip accent"><div class="spinner small-spin"></div>downloading</span>
@@ -116,7 +152,8 @@
           {:else if hit.installable === false}
             <span class="chip warn" title="Nothing can download this for you">blocked</span>
           {:else}
-            <button class="small" disabled={isBusy(`add-${hit.id}`)} onclick={(e) => { e.stopPropagation(); add(hit.id); }}>
+            <button class="small" disabled={locked || isBusy(`add-${hit.id}`)} title={locked ? "Close the game first" : undefined}
+              onclick={(e) => { e.stopPropagation(); add(hit.id); }}>
               {#if isBusy(`add-${hit.id}`)}<div class="spinner"></div>{:else}<Icon name="plus" size={16} />{/if}Add
             </button>
           {/if}
@@ -157,6 +194,7 @@
 
     {#if focus}
       {@const icon = details?.icon_url ?? focus.icon_url}
+      {@const mine = owned(focus)}
       <div class="row" style="align-items:flex-start">
         <button class="iconbtn" title={icon ? "Click to enlarge" : undefined} disabled={!icon}
           onclick={() => icon && openImages([icon, ...(details?.gallery ?? []).filter((g) => g !== icon)])}>
@@ -166,14 +204,37 @@
           <h2>{details?.title ?? focus.title}</h2>
           <span class="small muted">{focus.source}{details?.authors.length ? ` · ${details.authors.join(", ")}` : focus.author ? ` · ${focus.author}` : ""}</span>
           <div class="row wrap">
-            {#if have.has(focus.id) && downloaded.has(focus.id)}<span class="chip good">in this profile</span>
-            {:else if have.has(focus.id)}<span class="chip warn">{downloading ? "downloading…" : "added · not downloaded"}</span>
-            {:else}<button class="primary small" disabled={isBusy(`add-${focus.id}`)} onclick={() => add(focus!.id)}><Icon name="plus" size={16} />Add to {view.name}</button>{/if}
+            {#if mine && downloaded.has(mine)}<span class="chip good">in this profile</span>
+            {:else if mine}<span class="chip warn">{downloading ? "downloading…" : "added · not downloaded"}</span>
+            {:else}<button class="primary small" disabled={locked || isBusy(`add-${focus.id}`)} onclick={() => add(focus!.id)}><Icon name="plus" size={16} />Add to {view.name}</button>{/if}
             {#if details?.web_url}<button class="small ghost" onclick={() => openLink(details!.web_url)}>Page <Icon name="external" size={14} /></button>{/if}
             {#if focus.source_url ?? details?.source_url}<button class="small ghost" onclick={() => openLink((focus!.source_url ?? details!.source_url)!)}>Source <Icon name="external" size={14} /></button>{/if}
           </div>
         </div>
       </div>
+      {#if focus.also.length}
+        <div class="notice col small">
+          <b>Also on {focus.also.map((a) => a.source).join(" and ")}</b>
+          <span class="muted">
+            {#if focus.source === "Modrinth"}
+              The same mod is published there too. Modifile uses the Modrinth copy: it needs no key, never holds a file back, and says which versions fit.
+            {:else}
+              The same mod is published there too. Modifile uses the {focus.source} copy, which is the easier one to keep up to date.
+            {/if}
+          </span>
+          {#each focus.also as other (other.id)}
+            <div class="row">
+              <span class="grow">{other.source} · {other.popularity}{other.installable === false ? " · cannot be downloaded" : ""}</span>
+              <button class="small ghost" onclick={() => openLink(other.web_url)}>Page <Icon name="external" size={14} /></button>
+              {#if !mine}
+                <button class="small ghost" disabled={other.installable === false || isBusy(`add-${other.id}`)} onclick={() => add(other.id)}>
+                  <Icon name="plus" size={14} />Add from {other.source}
+                </button>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
       {#if details?.gallery.length}
         {@const pics = details.gallery}
         <div class="gallery">
@@ -189,7 +250,8 @@
       <p class="body">{details?.body ?? details?.summary ?? focus.description}</p>
       <div class="kv small">
         {#if details?.license ?? focus.license}<span>Licence</span><span>{details?.license ?? focus.license}</span>{/if}
-        <span>Popularity</span><span>{focus.popularity}</span>
+        <span>Popularity</span><span>{focus.popularity}{focus.also.length ? " across all sites" : ""}</span>
+        {#if ago(focus.updated)}<span>Last updated</span><span>{ago(focus.updated)} <span class="faint">({focus.updated?.slice(0, 10)})</span></span>{/if}
       </div>
     {:else}
       <div class="empty small"><Icon name="search" size={30} />Pick a result to read about it.</div>
@@ -203,7 +265,11 @@
   .bar { display: flex; gap: 10px; padding: 15px 20px 8px; }
   .search { display: flex; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 0 10px; color: var(--muted); }
   .search input { border: none; background: transparent; flex: 1; padding: 0; }
-  .scope { padding: 0 20px 10px; }
+  .scope { padding: 0 20px 10px; display: flex; align-items: center; gap: 12px; }
+  .seg { display: flex; flex: none; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); overflow: hidden; }
+  .seg button { border: none; border-radius: 0; background: var(--panel); font-size: 14px; height: 28px; padding: 0 10px; border-right: 1px solid var(--line-strong); }
+  .seg button:last-child { border-right: none; }
+  .seg button.on { background: var(--accent-dim); color: #cfdcff; font-weight: 600; }
   .hits { flex: 1; padding: 0 10px; display: flex; flex-direction: column; gap: 3px; }
   .hit { display: flex; align-items: center; gap: 15px; padding: 10px; border-radius: var(--radius-sm); cursor: default; }
   .hit:hover { background: var(--card); }

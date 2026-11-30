@@ -3190,7 +3190,7 @@ impl Engine {
                 pack.pack.game.name
             )));
         }
-        Ok(hits)
+        Ok(crate::source::merge_same(hits))
     }
 
     /// Read a modpack and write it out as a profile.
@@ -4246,7 +4246,7 @@ impl Engine {
             }
             hits.extend(found);
         }
-        Ok(hits)
+        Ok(crate::source::merge_same(hits))
     }
 
     /// Everything a page about one mod or pack needs.
@@ -4331,6 +4331,27 @@ impl Engine {
     /// references" would delete downloads that are very much still needed, and
     /// an unreadable file is not evidence of anything.
     pub fn gc(&self) -> Result<(usize, u64)> {
+        let keep = self.referenced()?;
+        self.store.gc(&keep)
+    }
+
+    /// Delete those of `keys` that no profile uses any more. What deleting a
+    /// profile offers to free: its own downloads, never one another profile
+    /// still needs.
+    pub fn forget_unreferenced(&self, keys: &HashSet<String>) -> Result<(usize, u64)> {
+        let keep = self.referenced()?;
+        let (mut count, mut bytes) = (0, 0);
+        for key in keys.difference(&keep) {
+            if let Ok(freed) = self.store.remove(key) {
+                count += 1;
+                bytes += freed;
+            }
+        }
+        Ok((count, bytes))
+    }
+
+    /// Every download some profile's lock refers to.
+    fn referenced(&self) -> Result<HashSet<String>> {
         let mut keep: HashSet<String> = HashSet::new();
         // Every lockfile, and they live one directory per game. Reading the
         // top level alone finds none of them and concludes that the entire
@@ -4370,7 +4391,7 @@ impl Engine {
                  downloads on that basis. Run an update first.",
             ));
         }
-        self.store.gc(&keep)
+        Ok(keep)
     }
 }
 

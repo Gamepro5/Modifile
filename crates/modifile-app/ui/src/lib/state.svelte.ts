@@ -8,7 +8,12 @@ export type Route =
   | { page: "home" }
   | { page: "game"; game: string }
   | { page: "profile"; game: string; name: string; tab?: ProfileTab; download?: boolean; packFile?: string }
-  | { page: "settings" };
+  | { page: "settings" }
+  | { page: "add-game" };
+
+/// The tours: the first-run one, and the short one on the Add a game page.
+export type Tour = "main" | "add-game";
+const TOUR_HINT: Record<Tour, string> = { main: "tutorial", "add-game": "tour:add-game" };
 
 export type ProfileTab = "mods" | "add" | "installs" | "configs" | "activity";
 
@@ -47,11 +52,24 @@ export const ui = $state({
   mfpackChoice: null as MfpackChoice | null,
   /// The right-click menu on screen, if any.
   menu: null as ContextMenu | null,
-  /// The walkthrough is open.
-  tutorial: false,
+  /// The tour on screen, if any.
+  tutorial: null as Tour | null,
   /// Pictures shown full size over the window, and which one is showing.
   lightbox: null as { images: string[]; index: number } | null,
+  /// Profiles whose game is running with their mods in it, by `game/name`,
+  /// saying what is running. Their mods cannot be changed until it closes.
+  running: {} as Record<string, string>,
 });
+
+/// True, with a message saying why, when this profile's game is running and
+/// its mods must not change. Call before any change to the mod list, so it is
+/// refused before anything happens rather than half-done.
+export function blockedByGame(game: string, name: string): boolean {
+  const what = ui.running[`${game}/${name}`];
+  if (!what) return false;
+  toast("warn", `${what}. Close the game first, then change the mods. Nothing was changed.`);
+  return true;
+}
 
 // Hints and the walkthrough show once; Settings → Hints brings them back.
 // Kept in the window's own storage: losing it only means seeing them again.
@@ -80,29 +98,35 @@ export function markHintSeen(id: string) {
   }
 }
 
-/// Forget every hint that was dismissed, and start the walkthrough again.
 /// Show pictures full size, starting at `index`.
 export function openImages(images: string[], index = 0) {
   if (images.length) ui.lightbox = { images, index: Math.max(0, Math.min(index, images.length - 1)) };
 }
 
+/// Forget every hint that was dismissed, and start the walkthrough again.
 export function resetHints() {
   try {
     localStorage.removeItem(HINTS_KEY);
   } catch {
     /* nothing stored to forget */
   }
-  ui.tutorial = true;
+  ui.tutorial = "main";
 }
 
 /// On startup: the walkthrough, the first time Modifile opens.
 export function startupTutorial() {
-  if (!hintSeen("tutorial")) ui.tutorial = true;
+  if (!hintSeen(TOUR_HINT.main)) ui.tutorial = "main";
+}
+
+/// A page's own tour, the first time that page is opened. Never on top of
+/// another tour.
+export function pageTour(tour: Tour) {
+  if (!ui.tutorial && !hintSeen(TOUR_HINT[tour])) ui.tutorial = tour;
 }
 
 export function closeTutorial() {
-  ui.tutorial = false;
-  markHintSeen("tutorial");
+  if (ui.tutorial) markHintSeen(TOUR_HINT[ui.tutorial]);
+  ui.tutorial = null;
 }
 
 export interface MenuItem {

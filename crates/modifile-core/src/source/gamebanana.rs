@@ -65,6 +65,12 @@ struct WireRecord {
     likes: u64,
     #[serde(rename = "_bIsObsolete", default)]
     obsolete: bool,
+    /// Search results carry only "modified"; the mod list also "updated",
+    /// which is when the author last posted a new version.
+    #[serde(rename = "_tsDateUpdated", default)]
+    updated: i64,
+    #[serde(rename = "_tsDateModified", default)]
+    modified: i64,
 }
 
 fn yes() -> bool {
@@ -315,6 +321,10 @@ impl GameBanana {
                 installable: Some(r.has_files),
                 icon_url: images(&r.preview).first().map(|(_, small)| small.clone()),
                 author: r.submitter.as_ref().map(|s| s.name.clone()).filter(|n| !n.is_empty()),
+                updated: Some(if r.updated > 0 { r.updated } else { r.modified })
+                    .filter(|t| *t > 0)
+                    .map(crate::minecraft::iso_from_unix),
+                also: Vec::new(),
             })
             .collect())
     }

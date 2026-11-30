@@ -89,6 +89,9 @@ struct WireSearchItem {
     owner: Option<WireOwner>,
     #[serde(default)]
     license: Option<WireLicense>,
+    /// The last push, which is the closest thing to "last updated".
+    #[serde(default)]
+    pushed_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -257,6 +260,8 @@ impl GitHub {
                     installable: None,
                     icon_url: owner.as_ref().and_then(|o| o.avatar_url.clone()),
                     author: owner.map(|o| o.login),
+                    updated: item.pushed_at,
+                    also: Vec::new(),
                 });
             }
         }
@@ -292,6 +297,8 @@ impl GitHub {
                         installable: None,
                         icon_url: owner.as_ref().and_then(|o| o.avatar_url.clone()),
                         author: owner.map(|o| o.login),
+                        updated: item.pushed_at,
+                        also: Vec::new(),
                     });
                 }
             }

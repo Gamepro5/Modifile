@@ -253,6 +253,21 @@ export interface Hit {
   installable: boolean | null;
   icon_url: string | null;
   author: string | null;
+  /// Sort by rank (downloads 2, likes 1, stars 0), then count.
+  popular_rank: number;
+  popular_count: number;
+  /// RFC 3339; the newest change on any site it is on.
+  updated: string | null;
+  /// The same project on other sites. This hit is the copy Modifile prefers.
+  also: AlsoHit[];
+}
+
+export interface AlsoHit {
+  id: string;
+  source: string;
+  popularity: string;
+  installable: boolean | null;
+  web_url: string;
 }
 
 export interface Details {
@@ -280,6 +295,12 @@ export interface PackUpdate {
   changed: PackChange[];
   kept_out: string[];
   yours: string[];
+  /// Pack mods already on the version the new pack holds.
+  unchanged: string[];
+  /// Config files a .mfpack carries; an update does not apply them.
+  pack_configs: number;
+  /// The new pack has files of its own (a store modpack's overrides).
+  pack_files: boolean;
   game_version: string | null;
   loader: string | null;
   loader_version: string | null;
@@ -314,6 +335,8 @@ export const api = {
   setGamePinned: (game: string, pinned: boolean | null) => call<void>("set_game_pinned", { game, pinned }),
   addGamePack: (path: string) => call<string>("add_game_pack", { path }),
   removeGamePack: (game: string) => call<void>("remove_game_pack", { game }),
+  setGameOrder: (order: string[]) => call<void>("set_game_order", { order }),
+  profileRunning: (game: string, name: string) => call<string | null>("profile_running", { game, name }),
   profileView: (game: string, name: string) => call<ProfileView>("profile_view", { game, name }),
   profileSummaries: (game: string, name: string) =>
     call<Record<string, Summary>>("profile_summaries", { game, name }),
@@ -326,7 +349,8 @@ export const api = {
     client_mode: string | null;
   }) => call<string>("create_profile", a),
   renameProfile: (game: string, name: string, to: string) => call<string>("rename_profile", { game, name, to }),
-  deleteProfile: (game: string, name: string) => call<void>("delete_profile", { game, name }),
+  /// `downloads` also deletes the profile's downloads no other profile uses.
+  deleteProfile: (game: string, name: string, downloads: boolean) => call<void>("delete_profile", { game, name, downloads }),
 
   gameVersions: (game: string) => call<VersionItem[]>("game_versions", { game }),
   loaderBuilds: (game_version: string, loader: string) =>
@@ -439,6 +463,18 @@ export function bytes(n: number): string {
   if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`;
   if (n >= 1 << 10) return `${(n / (1 << 10)).toFixed(0)} KB`;
   return `${n} B`;
+}
+
+/// "3 days ago", "2 years ago": how long since an RFC 3339 time.
+export function ago(iso: string | null | undefined): string | null {
+  const t = iso ? Date.parse(iso) : NaN;
+  if (Number.isNaN(t)) return null;
+  const days = Math.floor((Date.now() - t) / 86_400_000);
+  const say = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"} ago`;
+  if (days < 1) return "today";
+  if (days < 31) return say(days, "day");
+  if (days < 365) return say(Math.floor(days / 30.4), "month");
+  return say(Math.floor(days / 365.25), "year");
 }
 
 export function loaderName(id: string | null | undefined): string {

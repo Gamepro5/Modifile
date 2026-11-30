@@ -17,6 +17,9 @@
   import GamePage from "./lib/GamePage.svelte";
   import Profile from "./lib/Profile.svelte";
   import Settings from "./lib/Settings.svelte";
+  import AddGame from "./lib/AddGame.svelte";
+  import { flip } from "svelte/animate";
+  import { drag, draggable, ordered } from "./lib/reorder.svelte";
   import ActivityLog from "./lib/ActivityLog.svelte";
   import ProgressBar from "./lib/ProgressBar.svelte";
 
@@ -101,20 +104,23 @@
     </button>
     <div class="sep"></div>
     <div class="games scroll" data-tour="rail">
-      {#each railGames as game (game.id)}
+      {#each ordered("rail", railGames) as game (game.id)}
         <button
           class="tile"
           class:active={currentGame === game.id}
           class:visiting={!game.pinned}
-          title={game.pinned ? game.name : `${game.name} (not pinned; right-click to pin)`}
+          class:lifted={drag.group === "rail" && drag.id === game.id}
+          title={game.pinned ? `${game.name} (drag to move)` : `${game.name} (not pinned; right-click to pin)`}
           onclick={() => go({ page: "game", game: game.id })}
           oncontextmenu={(e) => gameMenu(e, game)}
+          use:draggable={{ id: game.id, group: "rail", ids: () => railGames.map((g) => g.id), axis: "y" }}
+          animate:flip={{ duration: 150 }}
         >
           <Thumb src={game.logo ?? game.icon} label={game.name} size={55} radius={13} badge={game.badge} contain={!!game.logo} />
           {#if game.profiles.some((p) => p.installed)}<span class="dot"></span>{/if}
         </button>
       {/each}
-      <button class="tile tool more" data-tour="more" title="All supported games: search, pin, or add one" onclick={() => go({ page: "home" })}>
+      <button class="tile tool more" data-tour="more" class:active={ui.route.page === "add-game"} title="Add a game" onclick={() => go({ page: "add-game" })}>
         <Icon name="plus" size={22} />
       </button>
     </div>
@@ -138,6 +144,8 @@
         {/key}
       {:else if ui.route.page === "settings"}
         <Settings />
+      {:else if ui.route.page === "add-game"}
+        <AddGame />
       {/if}
     </div>
 
@@ -182,7 +190,7 @@
 
 <ContextMenu />
 
-{#if ui.tutorial}<Tutorial />{/if}
+{#if ui.tutorial}{#key ui.tutorial}<Tutorial tour={ui.tutorial} />{/key}{/if}
 <Lightbox />
 
 {#if ui.mfpackChoice}
@@ -245,6 +253,8 @@
   .tile.tool { height: 50px; color: var(--muted); }
   .tile.tool.active, .tile.tool:hover { color: var(--text); }
   .tile.visiting { opacity: 0.6; }
+  .tile.lifted { background: var(--card-hover); box-shadow: 0 0 0 2px var(--accent); z-index: 1; }
+  :global(body.dragging-games), :global(body.dragging-games *) { cursor: grabbing !important; user-select: none; }
   .tile.more { height: 45px; width: 55px; border: 2px dashed var(--line-strong); border-radius: 13px; }
   .tile.more:hover { border-color: var(--accent); }
   .dot {
