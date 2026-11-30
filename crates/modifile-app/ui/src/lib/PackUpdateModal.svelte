@@ -55,8 +55,8 @@
 <Modal title={origin.name} {onclose} width={800}>
   <div class="kv small">
     <span>On version</span><b>{origin.version || "—"}</b>
-    <span>Newest</span><span>{available ? available : origin.updatable ? "this is the newest" : "unknown — imported from a file"}</span>
-    {#if origin.removed}<span>Taken out by you</span><span>{origin.removed} mod(s) — they stay out</span>{/if}
+    <span>Newest</span><span>{available ? available : origin.updatable ? "this is the newest" : "unknown (imported from a file)"}</span>
+    {#if origin.removed}<span>Taken out by you</span><span>{origin.removed} mod(s), which stay out</span>{/if}
   </div>
 
   {#if !update}
@@ -72,8 +72,8 @@
       and mods that did not change are not downloaded again.
     </p>
     <p class="small muted">
-      Works with a newer <b>.mfpack</b> someone sent you as well as Modrinth and CurseForge pack files — the same
-      profile is updated in place, no new one is made.
+      Works with a newer <b>.mfpack</b> someone sent you as well as Modrinth and CurseForge pack files. The same
+      profile is updated in place; no new one is made.
     </p>
     <div class="row">
       {#if origin.updatable}

@@ -35,7 +35,7 @@
       api.applyVersions(view.game, view.name, gameVersion || null, loader === "vanilla" ? null : loader, loaderVersion || null, compat ?? []),
     );
     if (off === undefined) return;
-    toast("good", `Now ${loaderName(loader)} ${gameVersion}. Press Download to fetch the new builds${off.length ? ` — ${off.length} mod(s) switched off until they have one` : ""}.`);
+    toast("good", `Now ${loaderName(loader)} ${gameVersion}. Press Download to fetch the new builds${off.length ? ` (${off.length} mod(s) switched off until they have one)` : ""}.`);
     ondone();
   }
 </script>
@@ -44,7 +44,7 @@
   {#if view.origin}
     <div class="notice small">
       <Icon name="package" />
-      <span>This profile came from <b>{view.origin.name}</b>. Moving it to another version means leaving the combination the pack was tested on — updating the pack is usually the better route.</span>
+      <span>This profile came from <b>{view.origin.name}</b>. Moving it to another version means leaving the combination the pack was tested on. Updating the pack is usually the better route.</span>
     </div>
   {/if}
 
@@ -62,7 +62,7 @@
     {:else if compat}
       <div class="verdict" class:good={!bad.length}>
         <b>{ok.length} of {compat.length}</b> mods have a build for {loaderName(loader)} {gameVersion}.
-        {#if bad.length}{bad.length} will be switched off — not removed — until they publish one.{/if}
+        {#if bad.length}{bad.length} will be switched off (not removed) until they publish one.{/if}
       </div>
       <div class="list scroll">
         {#each [...bad, ...ok] as c (c.id)}

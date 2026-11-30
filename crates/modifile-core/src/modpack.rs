@@ -207,6 +207,11 @@ pub struct CurseForgeManifest {
     pub author: String,
     #[serde(default)]
     pub minecraft: CfMinecraft,
+    /// Not CurseForge's: a Modifile game id, written only when a migration
+    /// brings over another game's addons (World of Warcraft, say) in this
+    /// format. CurseForge's own packs are all Minecraft and never have it.
+    #[serde(default)]
+    pub game: String,
     #[serde(default)]
     pub files: Vec<CfFile>,
     /// Defaults to `overrides`; packs occasionally rename it.
@@ -281,7 +286,7 @@ impl CurseForgeManifest {
             format_name: ModpackFormat::CurseForge.label().to_string(),
             // `manifestType: minecraftModpack` is checked on parse, so by the
             // time there is a plan the game is not in doubt.
-            game: "minecraft".to_string(),
+            game: if self.game.trim().is_empty() { "minecraft".to_string() } else { self.game.clone() },
             name: self.name.clone(),
             version: self.version.clone(),
             author: self.author.clone(),
@@ -437,9 +442,10 @@ impl ModrinthIndex {
         let (loader, loader_version) = ["fabric-loader", "quilt-loader", "neoforge", "forge"]
             .iter()
             .find_map(|key| {
+                // An empty version means "this loader, no particular build".
                 self.dependencies
                     .get(*key)
-                    .map(|v| (split_loader_id(key).0, Some(v.clone())))
+                    .map(|v| (split_loader_id(key).0, Some(v.clone()).filter(|v| !v.trim().is_empty())))
             })
             .unwrap_or((None, None));
 

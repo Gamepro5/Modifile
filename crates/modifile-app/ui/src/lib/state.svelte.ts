@@ -47,7 +47,63 @@ export const ui = $state({
   mfpackChoice: null as MfpackChoice | null,
   /// The right-click menu on screen, if any.
   menu: null as ContextMenu | null,
+  /// The walkthrough is open.
+  tutorial: false,
+  /// Pictures shown full size over the window, and which one is showing.
+  lightbox: null as { images: string[]; index: number } | null,
 });
+
+// Hints and the walkthrough show once; Settings → Hints brings them back.
+// Kept in the window's own storage: losing it only means seeing them again.
+const HINTS_KEY = "modifile.hints.seen";
+
+function seenHints(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(HINTS_KEY) ?? "[]");
+    return Array.isArray(raw) ? raw.filter((h) => typeof h === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function hintSeen(id: string): boolean {
+  return seenHints().includes(id);
+}
+
+export function markHintSeen(id: string) {
+  const seen = seenHints();
+  if (seen.includes(id)) return;
+  try {
+    localStorage.setItem(HINTS_KEY, JSON.stringify([...seen, id]));
+  } catch {
+    /* not remembered: it shows again next time, nothing worse */
+  }
+}
+
+/// Forget every hint that was dismissed, and start the walkthrough again.
+/// Show pictures full size, starting at `index`.
+export function openImages(images: string[], index = 0) {
+  if (images.length) ui.lightbox = { images, index: Math.max(0, Math.min(index, images.length - 1)) };
+}
+
+export function resetHints() {
+  try {
+    localStorage.removeItem(HINTS_KEY);
+  } catch {
+    /* nothing stored to forget */
+  }
+  ui.tutorial = true;
+}
+
+/// On startup: the walkthrough, the first time Modifile opens.
+export function startupTutorial() {
+  if (!hintSeen("tutorial")) ui.tutorial = true;
+}
+
+export function closeTutorial() {
+  ui.tutorial = false;
+  markHintSeen("tutorial");
+}
 
 export interface MenuItem {
   label: string;
@@ -147,6 +203,37 @@ export function gameById(id: string): GameView | undefined {
   return ui.games.find((g) => g.id === id);
 }
 
+/// Pin a game to the side bar, or take it off.
+export async function setPinned(game: GameView, pinned: boolean) {
+  if (await run(`pin-${game.id}`, "Saving", () => api.setGamePinned(game.id, pinned)) === undefined) return;
+  await refreshGames();
+  toast("good", pinned ? `${game.name} is on the side bar.` : `${game.name} is off the side bar. It stays under All games.`);
+}
+
+/// Add a game from a pack (.toml) file, then open it.
+export async function addGamePack() {
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const file = await open({ title: "Add a game from a pack file", filters: [{ name: "Game pack", extensions: ["toml"] }] });
+  if (typeof file !== "string") return;
+  const id = await run("add-game", "Adding the game", () => api.addGamePack(file));
+  if (!id) return;
+  await refreshGames();
+  toast("good", `Added ${gameById(id)?.name ?? id}.`);
+  go({ page: "game", game: id });
+}
+
+/// The right-click menu for a game anywhere it is shown.
+export function gameMenu(e: MouseEvent, game: GameView) {
+  contextMenu(e, [
+    { label: "Open", icon: "chevron", run: () => go({ page: "game", game: game.id }) },
+    game.pinned
+      ? { label: "Unpin from the side bar", icon: "pin", run: () => setPinned(game, false) }
+      : { label: "Pin to the side bar", icon: "pin", run: () => setPinned(game, true) },
+    null,
+    { label: "Copy game id", icon: "file", run: () => copyText(game.id, "Game id copied") },
+  ]);
+}
+
 let toastId = 0;
 export function toast(level: Toast["level"], text: string, ms?: number) {
   const id = ++toastId;
@@ -231,7 +318,7 @@ export async function openMfpackAsNew(path: string) {
   const done = await run("open-mfpack", "Opening the pack", () => api.importMfpack(path, false));
   if (!done) return;
   await refreshGames();
-  toast("good", `Opened as ${done.profile} — ${done.mods} mods, downloading now.`);
+  toast("good", `Opened as ${done.profile} with ${done.mods} mods. Downloading now.`);
   go({ page: "profile", game: done.game, name: done.profile, download: true });
 }
 

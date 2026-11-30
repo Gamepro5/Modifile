@@ -90,7 +90,7 @@
         <span class="row">
           {#if site.dir}<code class="ellipsis grow" title={site.dir}>{site.dir}</code>
             <button class="small ghost" onclick={() => openFolder(site.dir!)}><Icon name="folder" size={16} />Open</button>
-          {:else}<span class="warn">Not found — set it on the game's page.</span>{/if}
+          {:else}<span class="warn">Not found. Set it on the game's page.</span>{/if}
         </span>
         {#if site.mode === "own" && site.game_root}
           <span>Launcher</span><code class="ellipsis" title={site.game_root}>{site.game_root}</code>
@@ -99,8 +99,8 @@
           <span>Installed now</span>
           <span>
             {#if site.occupied_by === view.name}<span class="good">this profile</span>
-            {:else if site.occupied_by}<span class="warn">{site.occupied_by}</span> — activating swaps it out, keeping its settings
-            {:else}<span class="muted">nothing — the game is vanilla</span>{/if}
+            {:else if site.occupied_by}<span class="warn">{site.occupied_by}</span>; activating swaps it out, keeping its settings
+            {:else}<span class="muted">nothing (the game is vanilla)</span>{/if}
           </span>
         {/if}
         {#if site.launcher_version}<span>Launcher version</span><code>{site.launcher_version}</code>{/if}
@@ -128,7 +128,7 @@
 
       <div class="row">
         {#if site.mode === "own"}
-          <span class="small good">Always up to date — every change to this profile is applied to this folder straight away.</span>
+          <span class="small good">Always up to date. Every change to this profile is applied to this folder straight away.</span>
         {:else if site.occupied_by === view.name}
           <button onclick={apply} disabled={isBusy(`act-${key}`)}>Apply changes</button>
           <button onclick={deactivate} disabled={isBusy(`act-${key}`) || !!site.running}>Deactivate</button>
@@ -155,7 +155,7 @@
       {#if !server?.server?.set_up}
         <p class="muted">
           Modifile can build a server for this profile in a folder you choose: the Minecraft server, {loaderName(view.loader)},
-          start.bat and start.sh, and this profile's mods — client-only mods left out. It stays installed and in step
+          start.bat and start.sh, and this profile's mods, with client-only mods left out. It stays installed and in step
           with the profile; nothing is ever swapped.
         </p>
         <div><button class="primary" onclick={() => (setup = true)}><Icon name="server" />Set up a server…</button></div>
@@ -187,7 +187,7 @@
             <b style="width:80px">{(memory / 1024).toFixed(1)} GB</b>
             {#if memory !== s.memory_mb}<button class="small" onclick={saveMemory}>Save</button>{/if}
           </span>
-          <span>Start it</span><span class="small muted">with the button, or <code>start.bat</code> / <code>start.sh</code> in the folder — they work without Modifile.</span>
+          <span>Start it</span><span class="small muted">with the button, or <code>start.bat</code> / <code>start.sh</code> in the folder. They work without Modifile.</span>
         </div>
         <div class="row">
           <button class="good" onclick={start} disabled={!s.eula || !!server.running || isBusy(`server-${key}`)}><Icon name="play" />Start server</button>

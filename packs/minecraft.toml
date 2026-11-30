@@ -5,8 +5,8 @@ id = "minecraft"
 name = "Minecraft"
 description = """
 Fabric, Forge, NeoForge and Quilt mods. Every profile gets a folder of its own
-that the Minecraft launcher is pointed at, and can build a dedicated server — the
-server jar, the loader and the mods — in a folder you choose.
+that the Minecraft launcher is pointed at, and can build a dedicated server (the
+server jar, the loader and the mods) in a folder you choose.
 Mods are matched to the profile's game version and loader, and their required
 libraries are added with them."""
 maintainers = ["bundled"]

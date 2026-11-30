@@ -1,16 +1,18 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
   import { api } from "./api";
-  import { ui, gameById, refreshGames, run, toast, chooseMfpack, isBusy } from "./state.svelte";
+  import { ui, gameById, refreshGames, run, toast, chooseMfpack, isBusy, setPinned, go } from "./state.svelte";
   import Icon from "./Icon.svelte";
   import ProfileTile from "./ProfileTile.svelte";
   import NewProfile from "./NewProfile.svelte";
   import ImportPack from "./ImportPack.svelte";
+  import MigrateModal from "./MigrateModal.svelte";
 
   let { game: gameId }: { game: string } = $props();
   const game = $derived(gameById(gameId));
   let showNew = $state(false);
   let showImport = $state(false);
+  let migrating = $state(false);
 
   async function choose(target: string) {
     const dir = await open({ directory: true, title: "Choose the game folder" });
@@ -40,6 +42,13 @@
     }
   }
 
+  async function removeGame() {
+    if (await run("remove-game", "Removing the game", () => api.removeGamePack(gameId)) === undefined) return;
+    toast("good", `Removed ${game?.name ?? gameId}. Add its .toml again any time.`);
+    go({ page: "home" });
+    refreshGames();
+  }
+
   async function forget(target: string) {
     await run(`root-${target}`, "Forgetting folder", () => api.setGameFolder(gameId, target, null));
     refreshGames();
@@ -55,18 +64,41 @@
         <p class="muted small">{game.description.split(/\.\s/)[0]}.</p>
       </div>
       <div class="actions">
-        <button class="primary" onclick={() => (showNew = true)}><Icon name="plus" />New profile</button>
+        <button class="primary" data-tour="new-profile" onclick={() => (showNew = true)}><Icon name="plus" />New profile</button>
         {#if game.has_modpacks}
           <button onclick={() => (showImport = true)}><Icon name="package" />Add a modpack</button>
         {/if}
+        <button onclick={() => (migrating = true)} title="Bring a profile over from CurseForge, r2modman, Thunderstore Mod Manager, Prism or the Modrinth App">
+          <Icon name="download" />From another app…
+        </button>
         <button onclick={chooseMfpack} disabled={isBusy("open-mfpack")} title="Open a Modifile pack someone sent you, or one you made">
           <Icon name="file" />Open .mfpack…
         </button>
+        <button class="icon" class:pinned={game.pinned} disabled={isBusy(`pin-${game.id}`)} onclick={() => setPinned(game!, !game!.pinned)}
+          title={game.pinned ? "Unpin from the side bar (it stays under All games)" : "Pin to the side bar"}>
+          <Icon name="pin" />
+        </button>
+        {#if !game.bundled}
+          <button class="icon" disabled={game.profiles.length > 0 || isBusy("remove-game")} onclick={removeGame}
+            title={game.profiles.length ? "Delete this game's profiles first" : "Remove this game you added"}>
+            <Icon name="trash" />
+          </button>
+        {/if}
       </div>
     </header>
 
     <div class="layout">
       <section class="main">
+        {#if game.online}
+          <div class="notice warn online">
+            <Icon name="alert" size={22} />
+            <div class="col">
+              <b>{game.name} is played online{game.online.anti_cheat ? `, watched by ${game.online.anti_cheat}` : ""}.
+                The wrong mod can get your account banned.</b>
+              {#if game.online.note}<span class="small">{game.online.note}</span>{/if}
+            </div>
+          </div>
+        {/if}
         <div class="row head">
           <h2>Profiles</h2>
           <span class="muted small">{game.profiles.length}</span>
@@ -114,7 +146,7 @@
           {/each}
           {#if game.server_target}
             <p class="small muted">
-              Servers are built per profile, in a folder you choose — open a profile and go to
+              Servers are built per profile, in a folder you choose. Open a profile and go to
               <b>Installs</b>.
             </p>
           {/if}
@@ -125,7 +157,7 @@
             {#if launch?.how}
               <p class="small"><span class="muted">Play opens</span> {launch.how}{launch.command ? " (your command)" : ""}.</p>
             {:else if launch}
-              <p class="small warn">Nothing here knows how to start {game.name} yet — give it a command below.</p>
+              <p class="small warn">Nothing here knows how to start {game.name} yet. Give it a command below.</p>
             {/if}
             {#if launch?.minecraft}
               <p class="small muted">
@@ -158,6 +190,7 @@
 
   {#if showNew}<NewProfile {game} onclose={() => (showNew = false)} />{/if}
   {#if showImport}<ImportPack {game} onclose={() => (showImport = false)} />{/if}
+  {#if migrating}<MigrateModal game={gameId} onclose={() => (migrating = false)} />{/if}
 {/if}
 
 <style>
@@ -173,8 +206,12 @@
   .title { flex: 1; display: flex; flex-direction: column; gap: 5px; }
   .title h1 { font-size: 35px; }
   .actions { display: flex; gap: 10px; }
+  .actions .pinned { color: var(--accent); }
   .layout { display: grid; grid-template-columns: minmax(0, 1fr) 375px; gap: 30px; padding: 25px 40px 40px; }
   .head { margin-bottom: 15px; }
+  .online { margin-bottom: 22px; align-items: flex-start; }
+  .online :global(svg) { flex: none; color: var(--warn); margin-top: 2px; }
+  .online .col { gap: 6px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(350px, 1fr)); gap: 12px; }
   .side { display: flex; flex-direction: column; gap: 15px; }
   .target { gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }

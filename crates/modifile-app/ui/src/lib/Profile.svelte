@@ -1,8 +1,8 @@
 <script lang="ts">
   import { open, save } from "@tauri-apps/plugin-dialog";
   import Thumb from "./Thumb.svelte";
-  import { api, loaderName, type ProfileView, type Summary, type SyncResult } from "./api";
-  import { ui, go, gameById, refreshGames, run, toast, isBusy, clearProgress, type ProfileTab } from "./state.svelte";
+  import { api, loaderName, type ForeignSite, type ProfileView, type Summary, type SyncResult } from "./api";
+  import { ui, go, gameById, refreshGames, run, toast, isBusy, clearProgress, hintSeen, markHintSeen, type ProfileTab } from "./state.svelte";
   import ProgressBar from "./ProgressBar.svelte";
   import Icon from "./Icon.svelte";
   import Modal from "./Modal.svelte";
@@ -14,6 +14,7 @@
   import VersionChange from "./VersionChange.svelte";
   import PackUpdateModal from "./PackUpdateModal.svelte";
   import UpdatesModal from "./UpdatesModal.svelte";
+  import ForeignModal from "./ForeignModal.svelte";
 
   let {
     game,
@@ -35,6 +36,11 @@
   let renameTo = $state(name);
   let deleteWord = $state("");
   let menu = $state(false);
+  /// Mods found in the game folder that need an answer before activating.
+  let foreign = $state<ForeignSite[] | null>(null);
+  // An online game's anti-cheat warning, asked once per game before mods
+  // first go into its folder.
+  let onlineAsk = $state(false);
 
   const gameView = $derived(gameById(game));
   const key = $derived(`${game}/${name}`);
@@ -90,7 +96,7 @@
         const added = result.outcomes.filter((o) => o.kind === "new" || o.kind === "updated");
         if (failed.length) {
           lastSync = result;
-          toast("warn", `${failed.length} mod(s) could not be downloaded — see the Mods tab`);
+          toast("warn", `${failed.length} mod(s) could not be downloaded. See the Mods tab.`);
         } else if (added.length) {
           toast("good", `Downloaded ${added.length} mod(s)${client?.mode === "own" || server?.server?.set_up ? " and installed them" : ""}.`);
         }
@@ -131,10 +137,42 @@
   }
 
   async function toggleActive() {
-    if (sharedActive) await run(`act-${key}`, "Taking mods out", () => api.deactivate(game, name));
-    else await run(`act-${key}`, "Installing mods", () => api.activate(game, name));
+    if (sharedActive) {
+      await run(`act-${key}`, "Taking mods out", () => api.deactivate(game, name));
+      await reload();
+      refreshGames();
+      return;
+    }
+    if (gameView?.online && !hintSeen(`online:${game}`)) {
+      onlineAsk = true;
+      return;
+    }
+    // Mods already in the folder that are not ours: ask first, once each.
+    const found = await run(`act-${key}`, "Looking at the game folder", () => api.foreignCheck(game, name));
+    const unseen = (found ?? [])
+      .map((s) => ({ ...s, items: s.items.filter((i) => !hintSeen(`foreign:${game}:${s.target}:${i.rel}`)) }))
+      .filter((s) => s.items.length);
+    if (unseen.length) {
+      foreign = unseen;
+      return;
+    }
+    await activate(false);
+  }
+
+  function acceptOnlineRisk() {
+    markHintSeen(`online:${game}`);
+    onlineAsk = false;
+    toggleActive();
+  }
+
+  async function activate(download: boolean) {
+    foreign = null;
+    await run(`act-${key}`, "Installing mods", () => api.activate(game, name));
     await reload();
     refreshGames();
+    // Adopted mods Modrinth recognised still have to be fetched; once they
+    // are, the active profile is brought up to date and takes them over.
+    if (download) autoDownload();
   }
 
   async function rename() {
@@ -173,7 +211,7 @@
     const path = await save({ defaultPath: `${name}.mfpack`, filters: [{ name: "Modifile pack", extensions: ["mfpack"] }] });
     if (!path) return;
     if (await run("export", "Saving pack", () => api.exportPack(game, name, path, true)) !== undefined) {
-      toast("good", "Saved. Anyone can open it in Modifile — it carries the mod list and settings, not the mods.");
+      toast("good", "Saved. Anyone can open it in Modifile. It carries the mod list and settings, not the mods.");
     }
   }
 
@@ -203,7 +241,7 @@
       </div>
       <div class="titlebar">
         <button class="picture" onclick={chooseIcon}
-          title={view.icon ? "Change this profile's picture" : "Give this profile a picture — it travels inside its .mfpack"}>
+          title={view.icon ? "Change this profile's picture" : "Give this profile a picture. It travels inside its .mfpack."}>
           <Thumb src={view.icon ?? gameView.logo ?? gameView.icon} label={view.name} size={72} radius={14}
             contain={!view.icon && !!gameView.logo} />
           <span class="edit"><Icon name="edit" size={14} /></span>
@@ -225,7 +263,7 @@
             {/if}
             {#if client}
               <span class="chip" class:good={client.files > 0}>
-                {client.mode === "own" ? "own folder" : ".minecraft"}{client.files ? " · installed" : ""}
+                {client.mode === "own" ? "own folder" : game === "minecraft" ? ".minecraft" : "game folder"}{client.files ? " · installed" : ""}
               </span>
             {/if}
             {#if server?.server?.set_up}
@@ -234,7 +272,7 @@
           </div>
         </div>
 
-        <div class="actions">
+        <div class="actions" data-tour="profile-actions">
           {#if isBusy(`sync-${key}`)}<div class="spinner"></div>{/if}
           <button class:primary={view.missing > 0 && !downloading} onclick={checkUpdates} disabled={downloading || !view.mods.length}
             title={view.missing
@@ -249,7 +287,7 @@
               title={sharedActive
                 ? "These mods are in the game folder now. Deactivate takes them out so the game runs vanilla; settings are kept."
                 : shared.some((s) => s.occupied_by)
-                  ? `The game folder holds ${shared.find((s) => s.occupied_by)?.occupied_by} right now — activating swaps it out, keeping its settings.`
+                  ? `The game folder holds ${shared.find((s) => s.occupied_by)?.occupied_by} right now. Activating swaps it out, keeping its settings.`
                   : "Put these mods into the game folder."}>
               <Icon name={sharedActive ? "x" : "check"} />{sharedActive ? "Deactivate" : "Activate"}
             </button>
@@ -283,7 +321,7 @@
         </div>
       </div>
 
-      <nav class="tabs">
+      <nav class="tabs" data-tour="profile-tabs">
         {#each tabs as t}
           <button class:on={tab === t.id} onclick={() => (tab = t.id)}>
             <Icon name={t.icon} size={18} />{t.label}
@@ -314,6 +352,28 @@
     </section>
   </div>
 
+  {#if onlineAsk && gameView?.online}
+    {@const o = gameView.online}
+    <Modal title="Before you mod an online game" onclose={() => (onlineAsk = false)} width={620}>
+      <div class="notice warn">
+        <Icon name="alert" size={22} />
+        <span><b>{gameView.name} is played online{o.anti_cheat ? ` and watched by ${o.anti_cheat}` : ""}.</b>
+          Some mods are allowed and some can get your account banned for good. Modifile can't tell which is
+          which: it installs files, it doesn't judge them.</span>
+      </div>
+      {#if o.note}<p class="small">{o.note}</p>{/if}
+      <p class="small muted">You're asked this once for {gameView.name}. The warning stays on the game's page.</p>
+      {#snippet footer()}
+        <button class="ghost" onclick={() => (onlineAsk = false)}>Cancel</button>
+        <button class="primary" onclick={acceptOnlineRisk}>I understand, activate</button>
+      {/snippet}
+    </Modal>
+  {/if}
+
+  {#if foreign}
+    <ForeignModal {game} {name} sites={foreign} canOwn={shared.some((s) => s.can_own)}
+      onproceed={(download) => activate(download)} onclose={() => (foreign = null)} />
+  {/if}
   {#if modal === "updates"}
     <UpdatesModal {view} {summaries} onclose={() => (modal = "")}
       ondone={(result) => {

@@ -4,8 +4,8 @@ schema = 1
 id = "repo"
 name = "R.E.P.O."
 description = """
-BepInEx plugins, from Thunderstore. There is no dedicated server — R.E.P.O. is
-peer-hosted — so a profile has one target, the game itself.
+BepInEx plugins, from Thunderstore. R.E.P.O. is peer-hosted with no dedicated
+server, so a profile has one target: the game itself.
 Plugins ship as compiled .dll, so most R.E.P.O. mods read as `unverified binary`
 unless the author publishes build attestations. Many do publish their source on
 GitHub, and Thunderstore carries that link, so the trust ladder can usually say

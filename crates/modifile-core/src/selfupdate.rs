@@ -188,7 +188,7 @@ pub async fn check(github: &GitHub) -> Result<Option<Available>> {
         .cloned();
     let Some(asset) = asset else {
         return Err(Error::other(format!(
-            "Modifile {} is out, but it publishes no {slug} archive — so there is nothing \
+            "Modifile {} is out, but it publishes no {slug} archive, so there is nothing \
              to install here. {}",
             display_version(&newest.tag),
             newest.web_url
@@ -362,7 +362,7 @@ fn swap(new_path: &Path, target: &Path) -> Result<bool> {
     // running copy and `.old` would collide with it.
     let parked = target.with_extension(format!("old-{}", crate::paths::now_millis()));
     std::fs::rename(target, &parked).ctx(format!(
-        "moving the running {} aside — is it open somewhere this cannot rename it?",
+        "moving the running {} aside (is it open somewhere this cannot rename it?)",
         target.display()
     ))?;
 

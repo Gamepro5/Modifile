@@ -1,7 +1,7 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
   import { api, loaderName, type AddOutcome, type Details, type GameView, type Hit, type ProfileView } from "./api";
-  import { run, toast, isBusy, openLink, contextMenu, copyText } from "./state.svelte";
+  import { run, toast, isBusy, openLink, contextMenu, copyText, openImages } from "./state.svelte";
   import Icon from "./Icon.svelte";
   import Thumb from "./Thumb.svelte";
 
@@ -53,7 +53,7 @@
     if (!outcome) return;
     lastAdd = outcome;
     const deps = outcome.added.filter((a) => a.required_by).length;
-    toast("good", `Added ${outcome.added[0]?.id.split(":").pop()}${deps ? ` and ${deps} librar${deps === 1 ? "y" : "ies"} it needs` : ""} — downloading now.`);
+    toast("good", `Added ${outcome.added[0]?.id.split(":").pop()}${deps ? ` and ${deps} librar${deps === 1 ? "y" : "ies"} it needs` : ""}. Downloading now.`);
     onadded();
   }
 
@@ -68,7 +68,7 @@
     const file = await open({ title: "Choose a mod file", filters: [{ name: "Mods", extensions: ["jar", "zip", "dll"] }] });
     if (typeof file !== "string") return;
     const added = await run("add-file", "Adding file", () => api.addFile(view.game, view.name, file));
-    if (added) { toast("good", `Added ${added} from your file — installing it now.`); onadded(); }
+    if (added) { toast("good", `Added ${added} from your file. Installing it now.`); onadded(); }
   }
 </script>
 
@@ -139,7 +139,7 @@
     {#if lastAdd && lastAdd.added.length > 1}
       <div class="notice good col small">
         <b>Added with its libraries</b>
-        {#each lastAdd.added as a}<span><code>{a.id.split(":").pop()}</code> {a.version}{a.required_by ? ` — needed by ${a.required_by.split(":").pop()}` : ""}{a.side ? ` — ${a.side} only` : ""}</span>{/each}
+        {#each lastAdd.added as a}<span><code>{a.id.split(":").pop()}</code> {a.version}{a.required_by ? ` · needed by ${a.required_by.split(":").pop()}` : ""}{a.side ? ` · ${a.side} only` : ""}</span>{/each}
       </div>
     {/if}
     {#if lastAdd?.missing.length}
@@ -156,8 +156,12 @@
     {/if}
 
     {#if focus}
+      {@const icon = details?.icon_url ?? focus.icon_url}
       <div class="row" style="align-items:flex-start">
-        <Thumb src={details?.icon_url ?? focus.icon_url} label={focus.title} size={80} radius={15} />
+        <button class="iconbtn" title={icon ? "Click to enlarge" : undefined} disabled={!icon}
+          onclick={() => icon && openImages([icon, ...(details?.gallery ?? []).filter((g) => g !== icon)])}>
+          <Thumb src={icon} label={focus.title} size={80} radius={15} />
+        </button>
         <div class="col grow" style="gap:5px">
           <h2>{details?.title ?? focus.title}</h2>
           <span class="small muted">{focus.source}{details?.authors.length ? ` · ${details.authors.join(", ")}` : focus.author ? ` · ${focus.author}` : ""}</span>
@@ -171,8 +175,14 @@
         </div>
       </div>
       {#if details?.gallery.length}
+        {@const pics = details.gallery}
         <div class="gallery">
-          {#each details.gallery.slice(0, 4) as img}<img src={img} alt="" loading="lazy" />{/each}
+          {#each pics.slice(0, 4) as img, i}
+            <button class="shot" title="Click to enlarge" onclick={() => openImages(pics, i)}>
+              <img src={img} alt="" loading="lazy" />
+              {#if i === 3 && pics.length > 4}<span class="more">+{pics.length - 4}</span>{/if}
+            </button>
+          {/each}
         </div>
       {/if}
       {#if loadingDetails}<div class="row small muted"><div class="spinner"></div>Loading…</div>{/if}
@@ -202,7 +212,15 @@
   .paste { display: flex; gap: 10px; padding: 12px 20px; border-top: 1px solid var(--line); }
   .detail { padding: 20px; display: flex; flex-direction: column; gap: 18px; background: var(--panel); }
   .gallery { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .gallery img { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 8px; background: var(--raised); }
+  .iconbtn { padding: 0; border: none; background: none; flex: none; cursor: zoom-in; }
+  .iconbtn:disabled { cursor: default; opacity: 1; }
+  .shot { position: relative; padding: 0; border: none; background: none; border-radius: 8px; overflow: hidden; cursor: zoom-in; }
+  .shot img { display: block; width: 100%; aspect-ratio: 16/9; object-fit: cover; background: var(--raised); transition: transform 0.15s; }
+  .shot:hover img { transform: scale(1.04); }
+  .shot .more {
+    position: absolute; inset: 0; display: grid; place-items: center;
+    background: rgba(8, 9, 12, 0.6); color: var(--text); font-size: 22px; font-weight: 600;
+  }
   .body { white-space: pre-wrap; color: #c9ced8; font-size: 15.5px; user-select: text; }
   .kv { display: grid; grid-template-columns: 115px 1fr; gap: 5px 12px; }
   .kv > span:nth-child(odd) { color: var(--muted); }

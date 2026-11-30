@@ -40,7 +40,7 @@ pub fn extension(mime: &str) -> &'static str {
 pub fn validate(bytes: &[u8]) -> Result<&'static str> {
     if bytes.len() > MAX_ICON_BYTES {
         return Err(Error::other(format!(
-            "that image is {} — an icon must be under {}",
+            "that image is {}; an icon must be under {}",
             crate::format_bytes(bytes.len() as u64),
             crate::format_bytes(MAX_ICON_BYTES as u64)
         )));
