@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ui, go, chooseMfpack, isBusy, gameMenu, setPinned } from "./state.svelte";
   import { drag, draggable, ordered } from "./reorder.svelte";
+  import { flip } from "svelte/animate";
   import type { GameView } from "./api";
   import Icon from "./Icon.svelte";
   import Thumb from "./Thumb.svelte";
@@ -90,7 +91,9 @@
     {#if pinned.length}
       <h3 class="label">On your side bar</h3>
       <div class="grid">
-        {#each ordered("home-pinned", pinned) as game (game.id)}{@render tile(game, "home-pinned", pinned)}{/each}
+        {#each ordered("home-pinned", pinned) as game (game.id)}
+          <div animate:flip={{ duration: 180 }}>{@render tile(game, "home-pinned", pinned)}</div>
+        {/each}
       </div>
     {:else if !q}
       <p class="muted small">No games on your side bar yet. Pin the ones you play from the list below.</p>
@@ -113,7 +116,9 @@
     {#if othersShown}
       {#if others.length}
         <div class="grid">
-          {#each ordered("home-others", others) as game (game.id)}{@render tile(game, "home-others", others)}{/each}
+          {#each ordered("home-others", others) as game (game.id)}
+            <div animate:flip={{ duration: 180 }}>{@render tile(game, "home-others", others)}</div>
+          {/each}
         </div>
       {:else if q && !pinned.length}
         <p class="muted small">No supported game matches “{query.trim()}”. If someone has written a pack for it,
@@ -168,8 +173,8 @@
   .accent-text { color: var(--accent); }
   .art :global(.thumb), .art :global(.icon-img) { width: 100% !important; height: 100% !important; }
   .game:hover .art { outline-color: var(--accent); }
-  .game.lifted { opacity: 0.85; }
-  .game.lifted .art { outline-color: var(--accent); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45); }
+  /* The gap the carried game will drop into. */
+  .game.lifted { opacity: 0.2; }
   .name { font-weight: 600; margin-top: 8px; }
   .meta { color: var(--muted); }
   .profiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(350px, 1fr)); gap: 12px; }
