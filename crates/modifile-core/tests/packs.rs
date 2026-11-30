@@ -596,6 +596,17 @@ fn every_game_can_be_started_somehow() {
             );
             continue;
         }
+        // So is The Sims 4: its folder is the user folder in Documents, the
+        // executable is in the install folder, and a Steam id would send EA
+        // app copies to Steam.
+        if *name == "sims4.toml" {
+            assert!(
+                !startable,
+                "the sims 4's executable is outside its user folder; if that changed, \
+                 update this test and the pack together"
+            );
+            continue;
+        }
         assert!(
             startable,
             "{name}: the client declares neither a Steam app id nor an executable"
@@ -738,4 +749,161 @@ fn tf2_knows_its_own_files_and_warns_about_vac() {
     for name in ["hud.zip", "hud.7z", "hud.rar", "skin.vpk"] {
         assert!(tf2.select_asset(&[name.to_string()], client).is_some(), "{name}");
     }
+}
+
+// --- The Sims 4 -----------------------------------------------------------
+
+/// Where one archive entry of a Sims 4 mod lands, given the folder a wrapping
+/// rule makes for it; `None` when nothing installs it.
+fn sims_dest(path: &str, folder: &str) -> Option<String> {
+    let sims = pack("sims4.toml");
+    let client = sims.target("client").unwrap();
+    let rule = sims.rule_for(path, "client")?;
+    sims.destination_in(path, client, rule, folder)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+}
+
+/// Folders between `Mods` and the file.
+fn depth_in_mods(dest: &str) -> usize {
+    let rest = dest.strip_prefix("Mods/").unwrap_or_else(|| panic!("{dest} is not under Mods"));
+    rest.matches('/').count()
+}
+
+#[test]
+fn sims4_script_mods_are_never_more_than_one_folder_deep() {
+    // The game ignores a .ts4script deeper than Mods/<folder>/, silently. So
+    // whatever shape the archive is, every script must land within that.
+    let shapes = [
+        "mc_cmd_center.ts4script",
+        "MCCC/mc_cmd_center.ts4script",
+        "MCCC 2024.9/MCCC/mc_cmd_center.ts4script",
+        "a/b/c/d/e/f/g/deep.ts4script",
+        "Mods/MCCC/mc_cmd_center.ts4script",
+        "Mods/Pack/MCCC/mc_cmd_center.ts4script",
+        "The Sims 4/Mods/MCCC/mc_cmd_center.ts4script",
+        "Mods/loose.ts4script",
+    ];
+    for path in shapes {
+        let dest = sims_dest(path, "mod_download").unwrap_or_else(|| panic!("{path} not installed"));
+        assert!(dest.ends_with(".ts4script"), "{path} -> {dest}");
+        assert!(depth_in_mods(&dest) <= 1, "{path} -> {dest} is too deep for the game to load");
+    }
+}
+
+#[test]
+fn sims4_packages_are_never_more_than_five_folders_deep() {
+    let shapes = [
+        "cc.package",
+        "Hair/cc.package",
+        "a/b/c/d/e/five.package",
+        "a/b/c/d/e/f/six.package",
+        "a/b/c/d/e/f/g/h/eight.package",
+        "Mods/a/b/c/d/e/five.package",
+        "Mods/a/b/c/d/e/f/six.package",
+    ];
+    for path in shapes {
+        let dest = sims_dest(path, "mod_download").unwrap_or_else(|| panic!("{path} not installed"));
+        assert!(depth_in_mods(&dest) <= 5, "{path} -> {dest} is too deep for the game to load");
+    }
+}
+
+#[test]
+fn sims4_mods_keep_their_folders_where_the_game_allows() {
+    // A mod's own folder, kept as it is, scripts and configs together.
+    assert_eq!(sims_dest("MCCC/mc_cmd_center.ts4script", "x").as_deref(), Some("Mods/MCCC/mc_cmd_center.ts4script"));
+    assert_eq!(sims_dest("MCCC/mc_settings.cfg", "x").as_deref(), Some("Mods/MCCC/mc_settings.cfg"));
+    assert_eq!(sims_dest("MCCC/mc_cmd_center.package", "x").as_deref(), Some("Mods/MCCC/mc_cmd_center.package"));
+    assert_eq!(sims_dest("Hair/Long/cc.package", "x").as_deref(), Some("Mods/Hair/Long/cc.package"));
+    // Packed as the Mods folder: the extra level goes.
+    assert_eq!(sims_dest("Mods/MCCC/mc_cmd_center.ts4script", "x").as_deref(), Some("Mods/MCCC/mc_cmd_center.ts4script"));
+    // Loose at the top of the archive, or a bare download: straight into Mods,
+    // which is also where a player's own loose CC already is.
+    assert_eq!(sims_dest("cc.package", "x").as_deref(), Some("Mods/cc.package"));
+    assert_eq!(sims_dest("tool.ts4script", "x").as_deref(), Some("Mods/tool.ts4script"));
+    // A script the game could not load is pulled up into a folder named for
+    // the download.
+    assert_eq!(
+        sims_dest("MCCC 2024.9/MCCC/mc_cmd_center.ts4script", "MCCC_2024.9").as_deref(),
+        Some("Mods/MCCC_2024.9/mc_cmd_center.ts4script")
+    );
+}
+
+#[test]
+fn sims4_never_installs_into_tray_saves_or_over_the_games_own_files() {
+    for path in [
+        "Resource.cfg",
+        "Mods/Resource.cfg",
+        "MyMod/Resource.cfg",
+        "Household/0x1234.trayitem",
+        "Lot/0x1234.blueprint",
+        "Lot/0x1234.bpi",
+        "Household/0x1234.hhi",
+        "Household/0x1234.sgi",
+        "Household/0x1234.householdbinary",
+        "Room/0x1234.room",
+        "Room/0x1234.rmi",
+        "Slot_00000001.save",
+        "Saves/Slot_00000001.save.ver0",
+        "readme.txt",
+        "preview.png",
+    ] {
+        assert_eq!(sims_dest(path, "x"), None, "{path} must not be installed");
+    }
+
+    let sims = pack("sims4.toml");
+    assert!(sims.is_game_owned("Mods/Resource.cfg"));
+    assert!(!sims.is_game_owned("Mods/MCCC/mc_cmd_center.ts4script"));
+    // Only Mods is ever scanned or written.
+    let client = sims.target("client").unwrap();
+    let root = std::path::Path::new("user");
+    let managed: Vec<_> = sims.managed_dirs(client, root).into_iter().map(|(p, _)| p).collect();
+    assert_eq!(managed, vec![root.join("Mods")]);
+}
+
+#[test]
+fn sims4_is_the_user_folder_with_one_shared_mods_folder() {
+    let sims = pack("sims4.toml");
+    // One Mods folder for every profile: activate and deactivate, like WoW.
+    assert!(sims.instancing().is_none());
+    assert!(!sims.pack.running.allow_changes);
+    assert!(!sims.pack.online.warns(), "the sims 4 has no anti-cheat to warn about");
+    assert_eq!(sims.pack.search.curseforge_game_id, Some(78062));
+
+    let client = sims.target("client").unwrap();
+    assert!(client.processes.iter().any(|p| p == "TS4_x64.exe"));
+    // No Steam hint: it would send an EA app copy's Play to Steam.
+    assert!(client.steam.is_none());
+    // Found through the real Documents folder first.
+    assert!(client.candidates[0].starts_with("${DOCUMENTS}/"));
+
+    // The user folder is recognised by what the game writes there; the
+    // install folder, which holds no mods, is not.
+    let dir = std::env::temp_dir().join(format!("modifile-sims4-{}", std::process::id()));
+    let user = dir.join("The Sims 4");
+    let install = dir.join("EA Games").join("The Sims 4");
+    std::fs::create_dir_all(user.join("Mods")).unwrap();
+    std::fs::create_dir_all(install.join("Game").join("Bin")).unwrap();
+    std::fs::write(user.join("Mods").join("Resource.cfg"), b"Priority 500\n").unwrap();
+    std::fs::write(install.join("Game").join("Bin").join("TS4_x64.exe"), b"").unwrap();
+    assert!(sims.matches_markers(client, &user));
+    assert!(!sims.matches_markers(client, &install));
+    std::fs::remove_dir_all(&dir).ok();
+
+    // A script mod is code you cannot read; a .package is data.
+    assert!(sims.is_executable("mc_cmd_center.ts4script"));
+    assert!(!sims.is_executable("cc.package"));
+}
+
+#[test]
+fn sims4_takes_archives_and_bare_files() {
+    let sims = pack("sims4.toml");
+    let client = sims.target("client").unwrap();
+    for name in ["mod.zip", "mod.7z", "mod.rar", "cc.package", "tool.ts4script"] {
+        assert!(sims.select_asset(&[name.to_string()], client).is_some(), "{name}");
+    }
+    assert!(sims.select_asset(&["setup.exe".to_string()], client).is_none());
+    assert!(sims.should_unpack("mod.zip"));
+    // A .ts4script is a zip inside, and must go in unopened.
+    assert!(!sims.should_unpack("tool.ts4script"));
+    assert!(!sims.should_unpack("cc.package"));
 }

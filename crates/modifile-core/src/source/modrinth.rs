@@ -320,6 +320,7 @@ impl Modrinth {
                 author: hit.author.filter(|a| !a.is_empty()),
                 updated: hit.date_modified.filter(|d| !d.is_empty()),
                 also: Vec::new(),
+                page: None,
             });
         }
         Ok(out)
@@ -592,6 +593,7 @@ impl Modrinth {
                         server: crate::source::Support::parse(&p.server_side),
                     },
                     summary: p.description,
+                    web_url: None,
                 });
             }
         }

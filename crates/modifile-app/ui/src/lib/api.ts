@@ -88,8 +88,23 @@ export interface ForeignItem {
   bytes: number;
   /// A mod in this profile installs files here: this is another build of it.
   overlaps: string | null;
+  /// Not there when Modifile last started the game, and not put there by
+  /// Modifile: written while the game ran, which means by a mod.
+  appeared_while_playing: boolean;
+  /// The settings folder that names it by checksum or file name: usually
+  /// the mod that put it there. `evidence` is the file that does.
+  suspect: string | null;
+  evidence: string | null;
 }
 export interface ForeignSite { target: string; target_name: string; root: string; items: ForeignItem[] }
+
+/// One mod that is in a profile more than once. `copies[0]` is the one to keep.
+export interface Duplicate { mod_id: string; name: string; copies: { id: string; version: string }[] }
+/// A mod that needs ids nothing in the profile provides.
+export interface MissingNeed { id: string; name: string; needs: string[] }
+/// A mod that would stop loading, and which of the mods being removed it needs.
+export interface Broken { id: string; name: string; needs: string[] }
+export interface Health { duplicates: Duplicate[]; missing: MissingNeed[]; strays: ForeignSite[] }
 export interface AdoptReport {
   identified: string[];
   from_files: string[];
@@ -195,6 +210,9 @@ export interface Summary {
   title: string;
   icon_url: string | null;
   summary: string;
+  /// The project's page when the site says where it is (CurseForge's
+  /// cannot be spelled from an id). Prefer it over the row's own `web_url`.
+  web_url: string | null;
 }
 
 export interface VersionItem { id: string; kind: string }
@@ -397,6 +415,10 @@ export const api = {
   migrateProfile: (path: string, game: string | null, name: string | null) =>
     call<MigrateReport>("migrate_profile", { path, game, name }),
   foreignCheck: (game: string, name: string) => call<ForeignSite[]>("foreign_check", { game, name }),
+  profileHealth: (game: string, name: string) => call<Health>("profile_health", { game, name }),
+  removalImpact: (game: string, name: string, ids: string[]) => call<Broken[]>("removal_impact", { game, name, ids }),
+  /// Files in the client's mod folders the profile did not put there.
+  launchCheck: (game: string, name: string) => call<ForeignSite[]>("launch_check", { game, name }),
   /// `adopt` false moves them out of the game folder instead.
   foreignResolve: (game: string, name: string, target: string, rels: string[], adopt: boolean) =>
     call<AdoptReport>("foreign_resolve", { game, name, target, rels, adopt }),

@@ -23,6 +23,8 @@ pub mod http;
 /// A profile's own picture, carried inside a `.mfpack`.
 pub mod icon;
 /// Where a profile's files go, per target: the game's folder or its own.
+/// Whether a profile's mods can all load: duplicates, missing requirements.
+pub mod health;
 pub mod install;
 pub mod launch;
 pub mod loader;
@@ -31,6 +33,8 @@ pub mod mfpack;
 pub mod migrate;
 /// Minecraft's version list, server jars, Java, and the launcher.
 pub mod minecraft;
+/// What a mod's own file says it is and needs.
+pub mod modmeta;
 /// Reading other people's modpack formats: CurseForge, Modrinth, Thunderstore.
 pub mod modpack;
 pub mod pack;
@@ -81,6 +85,7 @@ pub const BUNDLED_PACKS: &[(&str, &str)] = &[
     ("repo.toml", include_str!("../../../packs/repo.toml")),
     ("minecraft.toml", include_str!("../../../packs/minecraft.toml")),
     ("tf2.toml", include_str!("../../../packs/tf2.toml")),
+    ("sims4.toml", include_str!("../../../packs/sims4.toml")),
 ];
 
 #[derive(Debug, Default, Clone)]

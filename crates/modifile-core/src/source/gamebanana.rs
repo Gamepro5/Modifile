@@ -325,6 +325,7 @@ impl GameBanana {
                     .filter(|t| *t > 0)
                     .map(crate::minecraft::iso_from_unix),
                 also: Vec::new(),
+                page: None,
             })
             .collect())
     }

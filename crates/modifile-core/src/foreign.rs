@@ -47,6 +47,26 @@ pub struct ForeignItem {
     /// build of it, or leftovers next to it. Adopting sets it aside so the
     /// profile's build goes in.
     pub overlaps: Option<String>,
+    /// It was not there when Modifile last started the game, and Modifile
+    /// did not put it there: something wrote it while the game was running.
+    /// A mod that installs other mods behind your back is doing what
+    /// malware does, whatever its reason.
+    pub appeared_while_playing: bool,
+    /// The settings folder that names this file by its checksum or file
+    /// name (`cozystudioscore`), which is usually the mod that put it there.
+    pub suspect: Option<String>,
+    /// The settings file that names it, for showing the evidence.
+    pub evidence: Option<String>,
+}
+
+/// What was in a profile's mod folders when Modifile last started the game,
+/// so anything that turns up afterwards can be told apart from what was
+/// there before.
+#[derive(Debug, Clone, Default, Serialize, serde::Deserialize)]
+struct LaunchSnapshot {
+    launched_ms: u64,
+    /// Files under the folder's root, `/`-separated.
+    files: BTreeSet<String>,
 }
 
 /// What adopting did.
@@ -80,6 +100,83 @@ fn walk(dir: &Path, out: &mut Vec<(PathBuf, u64)>) {
             Err(_) => {}
         }
     }
+}
+
+/// One small text file from a settings folder: where it is under the game
+/// folder, where it is under its settings folder, and its text, lowercased.
+struct Note {
+    shown: String,
+    within: String,
+    text: String,
+}
+
+/// Every small text file in a target's settings folders. Bounded, because a
+/// pack's config folder can be large and this runs before a launch.
+fn settings_text(pack: &CompiledPack, target: &Target, root: &Path) -> Vec<Note> {
+    const MAX_FILE: u64 = 1024 * 1024;
+    const MAX_TOTAL: u64 = 64 * 1024 * 1024;
+    let mut out = Vec::new();
+    let mut total = 0u64;
+    for (_, dir) in pack.state_dirs(target, root) {
+        let mut files = Vec::new();
+        walk(&dir, &mut files);
+        for (path, size) in files {
+            if size > MAX_FILE || total + size > MAX_TOTAL {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            // Binary files (images, databases) hold no notes worth reading.
+            if bytes.contains(&0) {
+                continue;
+            }
+            total += size;
+            out.push(Note {
+                shown: path.strip_prefix(root).map(rel_string).unwrap_or_default(),
+                within: path.strip_prefix(&dir).map(rel_string).unwrap_or_default(),
+                text: String::from_utf8_lossy(&bytes).to_lowercase(),
+            });
+        }
+    }
+    out
+}
+
+/// The settings folder (or file) that names this item by its checksum or
+/// its file name, and the file that does. CozyStudios Core, for one, keeps
+/// the SHA-1 of every FTB jar it moves into the mods folder in
+/// `config/cozystudioscore/auto_ftb_mods.json`.
+fn who_names(item: &Path, notes: &[Note]) -> Option<(String, String)> {
+    if !item.is_file() {
+        return None;
+    }
+    let mut needles = Vec::new();
+    if let Ok(h) = crate::hash::sha1_file(item) {
+        needles.push(h.to_lowercase());
+    }
+    if let Ok(h) = crate::hash::sha256_file(item) {
+        needles.push(h.to_lowercase());
+    }
+    if let Some(name) = item.file_name() {
+        let name = name.to_string_lossy().to_lowercase();
+        // A short name like `a.jar` turns up everywhere by accident.
+        if name.len() >= 10 {
+            needles.push(name);
+        }
+    }
+    let note = notes
+        .iter()
+        .find(|n| needles.iter().any(|needle| n.text.contains(needle.as_str())))?;
+    // `cozystudioscore/auto_ftb_mods.json` → `cozystudioscore`;
+    // `cozystudioscore.json` → `cozystudioscore`.
+    let suspect = match note.within.split_once('/') {
+        Some((folder, _)) => folder.to_string(),
+        None => note
+            .within
+            .rsplit_once('.')
+            .map(|(stem, _)| stem)
+            .unwrap_or(&note.within)
+            .to_string(),
+    };
+    Some((suspect, note.shown.clone()))
 }
 
 /// Move a file or folder, across drives if it has to (copy, then delete).
@@ -131,6 +228,45 @@ fn zip_folder(dir: &Path, out: &Path) -> Result<()> {
 }
 
 impl Engine {
+    fn launch_snapshot_file(&self, profile: &Profile, target: &Target) -> PathBuf {
+        self.paths
+            .own_manifest_file(&profile.id(), &target.id)
+            .with_file_name(format!("{}.launch.json", target.id))
+    }
+
+    /// The folder as it was when Modifile last started the game from it.
+    /// `None` before the first launch, or if it was for another folder.
+    fn launch_snapshot(&self, profile: &Profile, target: &Target, root: &Path) -> Option<LaunchSnapshot> {
+        let bytes = std::fs::read(self.launch_snapshot_file(profile, target)).ok()?;
+        let (snapshot, at): (LaunchSnapshot, PathBuf) = serde_json::from_slice(&bytes).ok()?;
+        (at == root).then_some(snapshot)
+    }
+
+    /// Note what is in this folder's mod directories, just before the game
+    /// starts. Anything that turns up there afterwards, and that Modifile
+    /// did not place, was written while the game ran: by a mod.
+    pub fn record_launch(&self, pack: &CompiledPack, profile: &Profile, target: &Target, root: &Path) -> Result<()> {
+        let mut files = BTreeSet::new();
+        for (dir, is_state) in pack.managed_dirs(target, root) {
+            if is_state {
+                continue;
+            }
+            let mut found = Vec::new();
+            walk(&dir, &mut found);
+            for (path, _) in found {
+                if let Ok(rel) = path.strip_prefix(root) {
+                    files.insert(rel_string(rel));
+                }
+            }
+        }
+        let snapshot = LaunchSnapshot { launched_ms: crate::paths::now_millis(), files };
+        let path = self.launch_snapshot_file(profile, target);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).ctx(format!("creating {}", parent.display()))?;
+        }
+        crate::paths::write_atomic(&path, &serde_json::to_vec(&(snapshot, root))?)
+    }
+
     /// The record of what Modifile placed in `root` for this target, whether
     /// it is the game's folder or the profile's own.
     fn manifest_at(&self, pack: &CompiledPack, profile: &Profile, target: &Target, root: &Path) -> Option<Manifest> {
@@ -161,6 +297,7 @@ impl Engine {
             .manifest_at(pack, profile, target, root)
             .map(|m| m.files.iter().map(|f| m.path_of(f)).collect())
             .unwrap_or_default();
+        let launched = self.launch_snapshot(profile, target, root);
 
         let mut items: BTreeMap<PathBuf, ForeignItem> = BTreeMap::new();
         for (dir, is_state) in pack.managed_dirs(target, root) {
@@ -192,9 +329,30 @@ impl Engine {
                     files: 0,
                     bytes: 0,
                     overlaps: None,
+                    appeared_while_playing: false,
+                    suspect: None,
+                    evidence: None,
                 });
                 item.files += 1;
                 item.bytes += size;
+                if let (Some(snapshot), Ok(file_rel)) = (&launched, path.strip_prefix(root)) {
+                    if !snapshot.files.contains(&rel_string(file_rel)) {
+                        item.appeared_while_playing = true;
+                    }
+                }
+            }
+        }
+
+        // Whoever put a file here usually keeps a note of it: a list of the
+        // checksums it looks for, or the file names it fetches. Settings
+        // folders are where mods keep such notes.
+        if items.values().any(|i| i.appeared_while_playing) {
+            let notes = settings_text(pack, target, root);
+            for (path, item) in items.iter_mut().filter(|(_, i)| i.appeared_while_playing) {
+                if let Some((suspect, evidence)) = who_names(path, &notes) {
+                    item.suspect = Some(suspect);
+                    item.evidence = Some(evidence);
+                }
             }
         }
 
@@ -378,6 +536,46 @@ mod tests {
         let paths = crate::Paths::rooted(&dir);
         crate::install_bundled_packs(&paths).expect("packs");
         Engine::open(paths, None).expect("engine")
+    }
+
+    #[test]
+    fn a_jar_a_mod_adds_while_the_game_runs_is_caught_with_its_culprit() {
+        let engine = engine("inject");
+        let pack = engine.pack("minecraft").expect("minecraft pack").clone();
+        let target = pack.target("client").expect("client").clone();
+        let root = engine.paths.home.join("instance");
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        std::fs::create_dir_all(root.join("config/cozystudioscore")).unwrap();
+        std::fs::write(root.join("mods/dropped-in-by-hand.jar"), b"before").unwrap();
+        let profile = Profile::new("main", "minecraft");
+        let lock = Lock::default();
+
+        // Nothing has been launched yet, so nothing is accused.
+        let before = engine.foreign_items(&pack, &profile, &lock, &target, &root).unwrap();
+        assert!(before.iter().all(|i| !i.appeared_while_playing));
+
+        engine.record_launch(&pack, &profile, &target, &root).unwrap();
+
+        // While the game runs, a mod moves a jar in and keeps its checksum.
+        let injected = root.join("mods/ftb-library-fabric-2001.2.9.jar");
+        std::fs::write(&injected, b"not a mod you chose").unwrap();
+        let sha1 = crate::hash::sha1_file(&injected).unwrap();
+        std::fs::write(
+            root.join("config/cozystudioscore/auto_ftb_mods.json"),
+            format!("{{\"enableAutoFtbMods\": true, \"ftbLibraryHash\": \"{sha1}\"}}"),
+        )
+        .unwrap();
+        std::fs::write(root.join("config/unrelated.json"), b"{\"a\": 1}").unwrap();
+
+        let items = engine.foreign_items(&pack, &profile, &lock, &target, &root).unwrap();
+        let by_name = |n: &str| items.iter().find(|i| i.name == n).unwrap();
+        assert!(!by_name("dropped-in-by-hand.jar").appeared_while_playing);
+        let caught = by_name("ftb-library-fabric-2001.2.9.jar");
+        assert!(caught.appeared_while_playing);
+        assert_eq!(caught.suspect.as_deref(), Some("cozystudioscore"));
+        assert_eq!(caught.evidence.as_deref(), Some("config/cozystudioscore/auto_ftb_mods.json"));
+
+        std::fs::remove_dir_all(&engine.paths.home).ok();
     }
 
     #[test]
