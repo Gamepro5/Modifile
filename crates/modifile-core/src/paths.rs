@@ -273,6 +273,19 @@ mod tests {
         );
         assert!(expand_env("a/${MODIFILE_NOT_SET_XYZZY}/b").is_none());
     }
+
+    #[test]
+    fn documents_is_the_real_documents_folder() {
+        // Not an environment variable, so it must not be looked up as one.
+        let Some(docs) = directories::UserDirs::new().and_then(|d| d.document_dir().map(Path::to_path_buf)) else {
+            // A machine with no Documents folder at all: the name must then
+            // fail like any unset variable, never expand to "".
+            assert!(expand_env("${DOCUMENTS}/x").is_none());
+            return;
+        };
+        let expanded = expand_env("${DOCUMENTS}/Electronic Arts").unwrap();
+        assert_eq!(PathBuf::from(expanded), docs.join("Electronic Arts"));
+    }
 }
 
 /// A path in the platform's own spelling. Windows takes `F:/Games/WoW` and
@@ -345,6 +358,12 @@ pub fn is_network_path(path: &Path) -> bool {
 
 /// Expand `${VAR}` against the environment. Unset variables make the whole
 /// expansion fail so we never probe a path like `/steamapps/common/Valheim`.
+///
+/// `${DOCUMENTS}` is the one name that is not an environment variable: it is
+/// the user's Documents folder as the OS reports it. No variable holds that
+/// on Windows, and `${USERPROFILE}/Documents` is wrong for anyone whose
+/// Documents was moved, to OneDrive or to another drive. Games that keep their
+/// mods there (The Sims 4) need the real one.
 pub fn expand_env(input: &str) -> Option<String> {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
@@ -353,9 +372,22 @@ pub fn expand_env(input: &str) -> Option<String> {
         let after = &rest[start + 2..];
         let end = after.find('}')?;
         let var = &after[..end];
-        out.push_str(&std::env::var(var).ok()?);
+        let value = match var {
+            "DOCUMENTS" => documents_dir()?,
+            _ => std::env::var(var).ok()?,
+        };
+        out.push_str(&value);
         rest = &after[end + 1..];
     }
     out.push_str(rest);
     Some(out)
+}
+
+/// The user's Documents folder, from the OS's own record of where it is
+/// (the Documents known folder on Windows, XDG user dirs on Linux), so a
+/// redirected folder is found where it really is.
+fn documents_dir() -> Option<String> {
+    let dirs = directories::UserDirs::new()?;
+    let dir = dirs.document_dir()?;
+    dir.to_str().map(str::to_string)
 }

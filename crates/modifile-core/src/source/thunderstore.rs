@@ -579,6 +579,7 @@ impl Thunderstore {
                         author: Some(p.owner.clone()).filter(|a| !a.is_empty()),
                         updated: Some(p.date_updated.clone()).filter(|d| !d.is_empty()),
                         also: Vec::new(),
+                        page: None,
                     },
                 )
             })

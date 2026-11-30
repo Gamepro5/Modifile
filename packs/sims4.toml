@@ -1,0 +1,169 @@
+schema = 1
+
+# The game's own file, created in Mods on first start. Never a mod, never
+# offered to adopt or move out.
+game_owned = ["Mods/Resource.cfg"]
+
+# A .ts4script is a zip of compiled Python that the game runs with no sandbox,
+# so it counts as code you cannot read, like a .dll or a .jar. A .package is
+# data (tuning, meshes, textures) and does not change a mod's rung.
+executable_extensions = [
+  "ts4script",
+  "dll", "exe", "so", "dylib", "jar", "class", "pyc", "pyd", "wasm", "msi", "scr", "com",
+  "o", "a", "lib", "node", "bin", "elf",
+]
+
+# The first sentence of the description is what the game's page shows, so it
+# carries the one thing everyone has to do by hand. Modifile never edits
+# Options.ini: those switches are the player's own game settings.
+[game]
+id = "sims4"
+name = "The Sims 4"
+description = '''
+Mods do nothing until you switch them on in the game: open Game Options, then Other, tick Enable Custom Content and Mods and Script Mods Allowed, and restart The Sims 4. The game turns them off again after some patches, so look there first when mods stop working.
+Mods go in Documents\Electronic Arts\The Sims 4\Mods. Modifile never touches Saves, Tray (your library) or the game's settings.
+After changing mods, deleting localthumbcache.package in that same folder clears stale thumbnails. Modifile leaves that to you.
+Script mods (.ts4script) run Python code with no sandbox, so they count as code you cannot read: one that publishes no source code is refused unless you allow that in Settings.'''
+maintainers = ["bundled"]
+# The game is on Steam as well as the EA app, so Steam's store art fits both.
+# Named here rather than through [targets.steam], which would also make Play
+# go through Steam and fail for an EA app copy.
+icon = "https://cdn.cloudflare.steamstatic.com/steam/apps/1222670/library_600x900.jpg"
+art = "https://cdn.cloudflare.steamstatic.com/steam/apps/1222670/header.jpg"
+
+# The game reads Mods once, when it starts, and holds the .package files open
+# while it runs.
+[running]
+allow_changes = false
+note = "Close The Sims 4 first: it reads the Mods folder only when it starts."
+
+# CurseForge is the game's official mod site (78062 is its game id there).
+# It needs the user's own CurseForge key. No class id is set, so a search
+# covers every class: households, lots and save files show up too, and install
+# nothing (see the Tray rule below).
+[search]
+curseforge_game_id = 78062
+
+# Relative to the user folder, not the install. See [[targets]].
+[paths]
+mods = "Mods"
+
+[assets]
+prefer = ["*.zip", "*.7z", "*.rar"]
+accept = ["*.package", "*.ts4script"]
+reject = ["*.exe", "*.msi", "*.bat", "*.cmd", "*.scr"]
+unpack = ["*.zip", "*.7z", "*.rar"]
+
+# Two limits from the game decide these rules. A .package is read up to five
+# folders deep inside Mods. A .ts4script is read only at most ONE folder deep
+# (Mods/x.ts4script or Mods/Folder/x.ts4script); deeper, the game ignores it
+# without a word. Archives come in every shape, so rules go from the most
+# specific to the loosest, and the first one that matches a file wins.
+# `*` matches across folders, so `*/*/*.ts4script` means "two or more
+# folders deep". Patterns are lowercase because paths are matched lowercased.
+# When a rule below has to pull a file up out of an archive's folders, it puts
+# it in a folder named after the download (`wrap`).
+
+# The game's own file, which some old archives ship a copy of.
+[[install]]
+match = "**/resource.cfg"
+into = "mods"
+skip = true
+
+# Library items (households, lots, rooms) and saves belong in Tray and Saves,
+# which Modifile never manages. Install them by hand.
+[[install]]
+match = "*.{trayitem,blueprint,bpi,hhi,sgi,householdbinary,room,rmi,save,ver0,ver1,ver2,ver3,ver4}"
+into = "mods"
+skip = true
+
+# Packed as the Mods folder itself: Mods/<mod>/... A script still too deep
+# after that comes up into a folder of its own.
+[[install]]
+match = "mods/*/*/*.ts4script"
+into = "mods"
+flatten = true
+wrap = true
+
+[[install]]
+match = "mods/*/*/*/*/*/*/*.package"
+into = "mods"
+flatten = true
+wrap = true
+
+[[install]]
+match = "mods/**"
+into = "mods"
+strip_components = 1
+
+# A script two or more folders deep would be ignored by the game, so it comes
+# up to one folder deep, in a folder named after the download.
+[[install]]
+match = "*/*/*.ts4script"
+into = "mods"
+flatten = true
+wrap = true
+
+# A package six or more folders deep would be ignored the same way.
+[[install]]
+match = "*/*/*/*/*/*/*.package"
+into = "mods"
+flatten = true
+wrap = true
+
+# A folder at the top of the archive is the mod's folder, kept as it is. Its
+# scripts are one folder deep and its packages at most five, by the two rules
+# above.
+[[install]]
+match = "*/**"
+into = "mods"
+
+# Only files at the very top of the archive are left. Readmes and preview
+# pictures there are for reading, and every mod has one, so they stay out of
+# Mods rather than overwrite each other.
+[[install]]
+match = "*.{txt,md,pdf,url,htm,html,rtf,doc,docx,jpg,jpeg,png,gif,webp,bmp}"
+into = "mods"
+skip = true
+
+# What is left at the top of the archive, or a bare .package or .ts4script
+# download. They go straight into Mods, which is where most players
+# keep loose custom content, and it is what lets Modifile adopt a loose file
+# already sitting there.
+[[install]]
+match = "*"
+into = "mods"
+
+# The target is the user folder in Documents, not the game's install folder.
+# Mods, Saves, Tray and Options.ini live there whether the game came from the
+# EA app or Steam, and the install folder (Program Files\EA Games\The Sims 4,
+# or steamapps\common\The Sims 4) holds no mods at all. That is also why
+# there is no Play button: a pack may only start a program inside the folder
+# chosen here, and Steam cannot be assumed for an EA app copy. A launch
+# command can be set on the game's page.
+[[targets]]
+id = "client"
+name = 'User folder: Documents\Electronic Arts\The Sims 4'
+kind = "client"
+# Written by the game the first time it runs. Any one is enough.
+markers = ["Options.ini", "GameVersion.txt", "Mods/Resource.cfg"]
+# TS4_DX9_x64.exe is the DirectX 9 legacy build; TS4.exe the old 32-bit one.
+processes = ["TS4_x64.exe", "TS4_DX9_x64.exe", "TS4.exe"]
+candidates = [
+  # The Documents folder as Windows records it, which follows a move to
+  # OneDrive or another drive.
+  "${DOCUMENTS}/Electronic Arts/The Sims 4",
+  # The folder name follows the game's language. These are unconfirmed
+  # guesses; one that does not exist is simply not found.
+  "${DOCUMENTS}/Electronic Arts/Die Sims 4",
+  "${DOCUMENTS}/Electronic Arts/Les Sims 4",
+  "${DOCUMENTS}/Electronic Arts/Los Sims 4",
+  "${DOCUMENTS}/Electronic Arts/De Sims 4",
+  # Where the game can end up when Windows and the game disagree about
+  # where Documents is.
+  "${OneDrive}/Documents/Electronic Arts/The Sims 4",
+  "${USERPROFILE}/Documents/Electronic Arts/The Sims 4",
+  # Steam on Linux, through Proton.
+  "${HOME}/.steam/steam/steamapps/compatdata/1222670/pfx/drive_c/users/steamuser/Documents/Electronic Arts/The Sims 4",
+  "${HOME}/.local/share/Steam/steamapps/compatdata/1222670/pfx/drive_c/users/steamuser/Documents/Electronic Arts/The Sims 4",
+]

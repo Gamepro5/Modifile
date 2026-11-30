@@ -15,6 +15,7 @@
   import PackUpdateModal from "./PackUpdateModal.svelte";
   import UpdatesModal from "./UpdatesModal.svelte";
   import ForeignModal from "./ForeignModal.svelte";
+  import LaunchGuard from "./LaunchGuard.svelte";
 
   let {
     game,
@@ -143,7 +144,26 @@
     modal = "updates";
   }
 
+  /// Files in the mods folder the profile did not put there, found just
+  /// before starting the game. The game waits until they are dealt with.
+  let launchStrays = $state<ForeignSite[] | null>(null);
+
   async function play() {
+    let found: ForeignSite[] = [];
+    try {
+      found = await api.launchCheck(game, name);
+    } catch {
+      /* the check failing must not stop anyone playing */
+    }
+    if (found.length) {
+      launchStrays = found;
+      return;
+    }
+    await startGame();
+  }
+
+  async function startGame() {
+    launchStrays = null;
     const how = await run(`play-${key}`, "Starting the game", () => api.play(game, name));
     if (how && view?.catalog === "minecraft") {
       // The launcher opens on whichever game it showed last and starts
@@ -405,6 +425,14 @@
     </Modal>
   {/if}
 
+  {#if launchStrays}
+    <LaunchGuard {game} {name} sites={launchStrays} onclose={() => (launchStrays = null)}
+      onplay={async (download) => {
+        launchStrays = null;
+        if (download) await autoDownload();
+        await startGame();
+      }} />
+  {/if}
   {#if foreign}
     <ForeignModal {game} {name} sites={foreign} canOwn={shared.some((s) => s.can_own)}
       onproceed={(download) => activate(download)} onclose={() => (foreign = null)} />

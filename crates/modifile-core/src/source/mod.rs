@@ -194,9 +194,15 @@ impl ModId {
                 self.repo
             ),
             SourceKind::Modrinth => format!("https://modrinth.com/project/{}", self.repo),
-            SourceKind::CurseForge => {
-                format!("https://www.curseforge.com/projects/{}", self.repo)
-            }
+            SourceKind::CurseForge => match self.repo.parse::<u64>() {
+                Ok(number) => curseforge::page_for_number(number),
+                // `/projects/<slug>` is not found: a page by name lives
+                // under the game and kind of project. Ids by name come from
+                // pasted Minecraft links and modpacks almost always; the
+                // profile's mod list swaps in the API's own address once it
+                // has looked the project up, which is right for any game.
+                Err(_) => format!("https://www.curseforge.com/minecraft/mc-mods/{}", self.repo),
+            },
             SourceKind::Thunderstore => {
                 format!("https://thunderstore.io/package/{}/{}/", self.owner, self.repo)
             }
@@ -544,6 +550,18 @@ pub struct SearchHit {
     /// The same project found on other sites, after `merge_same` has run.
     /// The hit itself is the copy Modifile would rather install.
     pub also: Vec<SearchHit>,
+    /// The project's page, when the index says where it is. CurseForge pages
+    /// live under the game and the kind of project
+    /// (`curseforge.com/minecraft/mc-mods/<slug>`), which an id alone cannot
+    /// spell, so its API's own address is used.
+    pub page: Option<String>,
+}
+
+impl SearchHit {
+    /// Where a person reads about it.
+    pub fn page_url(&self) -> String {
+        self.page.clone().unwrap_or_else(|| self.id.web_url())
+    }
 }
 
 /// What a popularity figure counts. They are not comparable with each other:
@@ -658,7 +676,7 @@ fn preference(hit: &SearchHit) -> u8 {
 /// Letters and digits only, lower case, with bracketed asides dropped:
 /// "Just Enough Items (JEI)" and "just-enough-items" both become
 /// `justenoughitems`.
-fn plain(s: &str) -> String {
+pub(crate) fn plain(s: &str) -> String {
     let mut out = String::new();
     let mut depth = 0usize;
     for c in s.chars() {
@@ -839,6 +857,9 @@ pub struct Summary {
     #[serde(skip)]
     pub sides: Sides,
     pub summary: String,
+    /// The project's page, where the index says. Only CurseForge needs it:
+    /// its pages cannot be spelled from an id (see `SearchHit::page`).
+    pub web_url: Option<String>,
 }
 
 /// Repository facts used for the trust ladder, not for installing.
@@ -877,6 +898,7 @@ mod tests {
             author: Some(author.to_string()),
             updated: None,
             also: Vec::new(),
+            page: None,
         }
     }
 

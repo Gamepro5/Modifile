@@ -128,8 +128,33 @@ fn yes() -> bool {
 pub struct WireLinks {
     #[serde(default)]
     pub source_url: Option<String>,
+    /// The project's page on curseforge.com, not the author's own website:
+    /// `https://www.curseforge.com/minecraft/mc-mods/jei`. The only correct
+    /// spelling of it, since the path depends on the game and the kind of
+    /// project.
     #[serde(default)]
     pub website_url: Option<String>,
+}
+
+impl WireLinks {
+    /// Where the code lives. Never the CurseForge page: that is not code, and
+    /// every page shares `curseforge.com/<game>/<kind>`, which made unrelated
+    /// mods look like one project.
+    pub fn code(&self) -> Option<String> {
+        self.source_url.clone().filter(|u| !u.trim().is_empty())
+    }
+
+    pub fn page(&self) -> Option<String> {
+        self.website_url.clone().filter(|u| !u.trim().is_empty())
+    }
+}
+
+/// The page for a project known only by its number, for when the API's own
+/// address is not at hand. `/projects/<number>` is CurseForge's forwarding
+/// address; a slug in that place is not found, which is the bug this
+/// replaced. Anything that has the project's record uses `WireLinks::page`.
+pub fn page_for_number(project: u64) -> String {
+    format!("https://www.curseforge.com/projects/{project}")
 }
 
 #[derive(Debug, Deserialize)]
@@ -246,7 +271,7 @@ impl CurseForge {
     /// CurseForge addresses projects by numeric id, but people copy slugs out
     /// of the address bar. Look the slug up rather than making the user go
     /// hunting for a number in a web sidebar.
-    async fn numeric_id(&self, id: &ModId, game_id: Option<u32>) -> Result<u64> {
+    pub(crate) async fn numeric_id(&self, id: &ModId, game_id: Option<u32>) -> Result<u64> {
         if let Ok(n) = id.repo.parse::<u64>() {
             return Ok(n);
         }
@@ -300,7 +325,7 @@ impl CurseForge {
                 Error::NotFound(format!("CurseForge file {file_id} of project {project}"))
             })?;
 
-        let web = format!("https://www.curseforge.com/projects/{project}");
+        let web = page_for_number(project);
         self.to_release(wire.data, &web).ok_or_else(|| {
             Error::other(format!(
                 "this pack needs file {file_id} of CurseForge project {project}, whose \
@@ -450,10 +475,8 @@ impl CurseForge {
                     description: m.summary,
                     stars: m.download_count,
                     license: None,
-                    source_url: links
-                        .as_ref()
-                        .and_then(|l| l.source_url.clone())
-                        .or_else(|| links.and_then(|l| l.website_url)),
+                    source_url: links.as_ref().and_then(WireLinks::code),
+                    page: links.as_ref().and_then(WireLinks::page),
                     // The author's distribution switch decides this, not us.
                     installable: Some(m.allow_mod_distribution),
                     icon_url: m.logo.as_ref().and_then(WireImage::small),
@@ -632,16 +655,11 @@ impl CurseForge {
             gallery: data.screenshots.iter().filter_map(WireImage::large).collect(),
             authors: data.authors.iter().map(|a| a.name.clone()).collect(),
             downloads: data.download_count,
-            source_url: links
+            source_url: links.as_ref().and_then(WireLinks::code),
+            web_url: links
                 .as_ref()
-                .and_then(|l| l.source_url.clone())
-                .or_else(|| links.and_then(|l| l.website_url))
-                .filter(|u: &String| !u.is_empty()),
-            web_url: if data.slug.is_empty() {
-                format!("https://www.curseforge.com/projects/{project}")
-            } else {
-                format!("https://www.curseforge.com/projects/{}", data.slug)
-            },
+                .and_then(WireLinks::page)
+                .unwrap_or_else(|| page_for_number(project)),
             // CurseForge publishes no SPDX licence through the API.
             license: None,
             is_pack: modpack_class.is_some() && data.class_id == modpack_class,
@@ -675,10 +693,7 @@ impl CurseForge {
             // CurseForge's own inactive and abandoned states count.
             archived: matches!(data.status, 7 | 8),
             stars: data.download_count,
-            source_url: data
-                .links
-                .and_then(|l| l.source_url.or(l.website_url))
-                .filter(|u| !u.is_empty()),
+            source_url: data.links.as_ref().and_then(WireLinks::code),
         }))
     }
 }
