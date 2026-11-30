@@ -114,7 +114,7 @@
           onclick={() => go({ page: "game", game: game.id })}
           oncontextmenu={(e) => gameMenu(e, game)}
           use:draggable={{ id: game.id, group: "rail", ids: () => railGames.map((g) => g.id), axis: "y" }}
-          animate:flip={{ duration: 150 }}
+          animate:flip={{ duration: 180 }}
         >
           <Thumb src={game.logo ?? game.icon} label={game.name} size={55} radius={13} badge={game.badge} contain={!!game.logo} />
           {#if game.profiles.some((p) => p.installed)}<span class="dot"></span>{/if}
@@ -253,7 +253,8 @@
   .tile.tool { height: 50px; color: var(--muted); }
   .tile.tool.active, .tile.tool:hover { color: var(--text); }
   .tile.visiting { opacity: 0.6; }
-  .tile.lifted { background: var(--card-hover); box-shadow: 0 0 0 2px var(--accent); z-index: 1; }
+  /* The gap the carried game will drop into. */
+  .tile.lifted { opacity: 0.2; background: var(--card-hover); }
   :global(body.dragging-games), :global(body.dragging-games *) { cursor: grabbing !important; user-select: none; }
   .tile.more { height: 45px; width: 55px; border: 2px dashed var(--line-strong); border-radius: 13px; }
   .tile.more:hover { border-color: var(--accent); }

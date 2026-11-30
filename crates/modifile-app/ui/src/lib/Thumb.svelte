@@ -44,6 +44,7 @@
       {src}
       alt=""
       loading="lazy"
+      draggable="false"
       style:width="100%"
       style:height="100%"
       style:border-radius="{radius}px"
