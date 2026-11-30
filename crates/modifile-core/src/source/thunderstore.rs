@@ -191,6 +191,8 @@ pub struct WireListPackage {
     pub categories: Vec<String>,
     #[serde(default, deserialize_with = "lenient_count")]
     pub rating_score: u64,
+    #[serde(default)]
+    pub date_updated: String,
     /// Newest first.
     #[serde(default)]
     pub versions: Vec<WireListVersion>,
@@ -575,6 +577,8 @@ impl Thunderstore {
                             .filter(|u| !u.is_empty()),
                         // Thunderstore's namespace *is* the author.
                         author: Some(p.owner.clone()).filter(|a| !a.is_empty()),
+                        updated: Some(p.date_updated.clone()).filter(|d| !d.is_empty()),
+                        also: Vec::new(),
                     },
                 )
             })

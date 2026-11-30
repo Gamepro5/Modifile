@@ -50,9 +50,24 @@
   async function apply() {
     if (await run("pack-apply", "Updating the pack", () => api.packUpdateApply(view.game, view.name)) !== undefined) ondone();
   }
+
+  /// The game version and loader, before and after, only where they move.
+  const settings = $derived.by(() => {
+    if (!update) return [];
+    const rows: { what: string; from: string; to: string }[] = [];
+    const show = (v: string | null | undefined) => v || "none";
+    if ((update.game_version ?? null) !== (view.game_version ?? null))
+      rows.push({ what: view.game_name, from: show(view.game_version), to: show(update.game_version) });
+    if ((update.loader ?? null) !== (view.loader ?? null))
+      rows.push({ what: "Mod loader", from: loaderName(view.loader), to: loaderName(update.loader) });
+    else if (update.loader_version && update.loader_version !== view.loader_version)
+      rows.push({ what: `${loaderName(update.loader)} version`, from: show(view.loader_version), to: update.loader_version });
+    return rows;
+  });
+  const modChanges = $derived(update ? update.added.length + update.removed.length + update.changed.length : 0);
 </script>
 
-<Modal title={origin.name} {onclose} width={800}>
+<Modal title="Update {view.name}" {onclose} width={1000}>
   <div class="kv small">
     <span>On version</span><b>{origin.version || "—"}</b>
     <span>Newest</span><span>{available ? available : origin.updatable ? "this is the newest" : "unknown (imported from a file)"}</span>
@@ -87,32 +102,99 @@
   {:else}
     <div class="verdict">
       <b>{update.from_version || "This profile"} → {update.to_version || "the new pack"}</b>
-      {#if update.game_version}· Minecraft {update.game_version} · {loaderName(update.loader)} {update.loader_version ?? ""}{/if}
+      <span class="muted small">
+        {#if modChanges + settings.length === 0}Nothing about the mods changes.
+        {:else}
+          {[
+            update.changed.length && `${update.changed.length} mod${update.changed.length === 1 ? "" : "s"} change version`,
+            update.added.length && `${update.added.length} added`,
+            update.removed.length && `${update.removed.length} removed`,
+            settings.length && `${settings.map((s) => s.what).join(" and ")} change${settings.length === 1 ? "s" : ""}`,
+          ].filter(Boolean).join(" · ")}
+        {/if}
+      </span>
     </div>
-    {#if update.added.length + update.removed.length + update.changed.length === 0}
-      <p class="muted">The mod list is the same; only the pack's own files change.</p>
-    {/if}
-    <div class="cols">
-      {#if update.added.length}
-        <div class="group"><span class="caps good">Added · {update.added.length}</span>
-          {#each update.added as c}<div class="small ellipsis">{titleOf(c.id)} <span class="faint mono">{c.to}</span></div>{/each}</div>
-      {/if}
-      {#if update.changed.length}
-        <div class="group"><span class="caps">Changed · {update.changed.length}</span>
-          {#each update.changed as c}<div class="small ellipsis">{titleOf(c.id)} <span class="faint mono">{c.from} → {c.to}</span></div>{/each}</div>
-      {/if}
-      {#if update.removed.length}
-        <div class="group"><span class="caps bad">Dropped by the pack · {update.removed.length}</span>
-          {#each update.removed as c}<div class="small ellipsis">{titleOf(c.id)}</div>{/each}</div>
-      {/if}
-      {#if update.yours.length}
-        <div class="group"><span class="caps">Yours, kept · {update.yours.length}</span>
-          {#each update.yours as id}<div class="small ellipsis">{titleOf(id)}</div>{/each}</div>
-      {/if}
-      {#if update.kept_out.length}
-        <div class="group"><span class="caps">You took out, stays out · {update.kept_out.length}</span>
-          {#each update.kept_out as id}<div class="small ellipsis">{titleOf(id)}</div>{/each}</div>
-      {/if}
+
+    <div class="two">
+      <section class="col">
+        <h3>What changes</h3>
+        {#if modChanges + settings.length === 0 && !update.pack_files}
+          <p class="muted small">Nothing. This version of the pack holds exactly what the profile already has.</p>
+        {/if}
+        {#if settings.length}
+          <div class="block">
+            {#each settings as s}
+              <div class="line"><span class="grow">{s.what}</span><span class="mono small"><span class="faint">{s.from}</span> → <b>{s.to}</b></span></div>
+            {/each}
+          </div>
+        {/if}
+        {#if update.changed.length}
+          <div class="block">
+            <span class="caps">New version · {update.changed.length}</span>
+            {#each update.changed as c}
+              <div class="line"><span class="grow ellipsis">{titleOf(c.id)}</span><span class="mono small"><span class="faint">{c.from ?? "any"}</span> → <b>{c.to ?? "newest"}</b></span></div>
+            {/each}
+          </div>
+        {/if}
+        {#if update.added.length}
+          <div class="block">
+            <span class="caps good">Added by the pack · {update.added.length}</span>
+            {#each update.added as c}
+              <div class="line"><span class="grow ellipsis">{titleOf(c.id)}</span><span class="mono small faint">{c.to ?? ""}</span></div>
+            {/each}
+          </div>
+        {/if}
+        {#if update.removed.length}
+          <div class="block">
+            <span class="caps bad">Removed by the pack · {update.removed.length}</span>
+            {#each update.removed as c}
+              <div class="line"><span class="grow ellipsis">{titleOf(c.id)}</span><span class="mono small faint">{c.from ?? ""}</span></div>
+            {/each}
+          </div>
+        {/if}
+        {#if update.pack_files}
+          <p class="small muted">The pack's own extra files are swapped for the new version's. Config files you already have are not overwritten.</p>
+        {/if}
+        {#if modChanges}
+          <p class="small faint">Only the changed mods are downloaded. The rest are already here.</p>
+        {/if}
+      </section>
+
+      <section class="col stays">
+        <h3>What stays as it is</h3>
+        {#if !settings.length && update.game_version}
+          <div class="fact"><Icon name="check" size={16} /><span>{view.game_name} {update.game_version} with {loaderName(update.loader)} {update.loader_version ?? ""}</span></div>
+        {/if}
+        {#if update.unchanged.length}
+          <details class="fact">
+            <summary><Icon name="check" size={16} /><span>{update.unchanged.length} pack mod{update.unchanged.length === 1 ? "" : "s"} already on the right version</span></summary>
+            <div class="list">{#each update.unchanged as id}<span class="small ellipsis">{titleOf(id)}</span>{/each}</div>
+          </details>
+        {/if}
+        {#if update.yours.length}
+          <details class="fact">
+            <summary><Icon name="check" size={16} /><span>{update.yours.length} mod{update.yours.length === 1 ? "" : "s"} you added yourself</span></summary>
+            <div class="list">{#each update.yours as id}<span class="small ellipsis">{titleOf(id)}</span>{/each}</div>
+          </details>
+        {/if}
+        {#if update.kept_out.length}
+          <details class="fact">
+            <summary><Icon name="check" size={16} /><span>{update.kept_out.length} pack mod{update.kept_out.length === 1 ? "" : "s"} you took out, which stay out</span></summary>
+            <div class="list">{#each update.kept_out as id}<span class="small ellipsis">{titleOf(id)}</span>{/each}</div>
+          </details>
+        {/if}
+        <div class="fact"><Icon name="check" size={16} /><span>Mods you turned off stay off</span></div>
+        <div class="fact"><Icon name="check" size={16} /><span>Your worlds, saves and game settings</span></div>
+        <div class="fact">
+          <Icon name="check" size={16} />
+          <span>
+            Your config files
+            {#if update.pack_configs}
+              <span class="faint">· The {update.pack_configs} config files inside this .mfpack are not applied. To use them, open it as a new profile instead.</span>
+            {/if}
+          </span>
+        </div>
+      </section>
     </div>
   {/if}
 
@@ -125,7 +207,21 @@
 <style>
   .kv { display: grid; grid-template-columns: 175px 1fr; gap: 5px 15px; }
   .kv > span:nth-child(odd) { color: var(--muted); }
-  .verdict { padding: 12px 15px; border-radius: var(--radius-sm); background: var(--card); }
-  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; max-height: 425px; overflow: auto; }
-  .group { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .verdict { padding: 12px 15px; border-radius: var(--radius-sm); background: var(--card); display: flex; flex-direction: column; gap: 3px; }
+  .two { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 25px; align-items: start; }
+  .two h3 { margin: 0 0 4px; font-size: 16px; }
+  section { gap: 12px; min-width: 0; }
+  .block { display: flex; flex-direction: column; gap: 2px; }
+  .block .caps { margin-bottom: 4px; }
+  .line { display: flex; align-items: baseline; gap: 12px; padding: 4px 8px; border-radius: 6px; }
+  .line:nth-child(even) { background: var(--card); }
+  .stays { padding: 15px; border-radius: var(--radius-sm); background: var(--card); gap: 8px; }
+  .fact { display: flex; gap: 8px; align-items: flex-start; font-size: 15px; }
+  .fact :global(svg) { color: var(--good); flex: none; margin-top: 3px; }
+  details.fact { display: block; }
+  details.fact summary { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; list-style: none; }
+  details.fact summary::-webkit-details-marker { display: none; }
+  details.fact summary span { text-decoration: underline dotted var(--faint); text-underline-offset: 3px; }
+  .list { display: flex; flex-direction: column; gap: 2px; margin: 6px 0 4px 24px; max-height: 250px; overflow: auto; color: var(--muted); }
+  @media (max-width: 1100px) { .two { grid-template-columns: 1fr; } }
 </style>

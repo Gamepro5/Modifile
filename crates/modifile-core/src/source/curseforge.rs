@@ -82,6 +82,8 @@ pub struct WireMod {
     /// CurseForge's project status: 4 approved, 7 inactive, 8 abandoned, …
     #[serde(default)]
     pub status: u32,
+    #[serde(default)]
+    pub date_modified: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -456,6 +458,8 @@ impl CurseForge {
                     installable: Some(m.allow_mod_distribution),
                     icon_url: m.logo.as_ref().and_then(WireImage::small),
                     author: m.authors.first().map(|a| a.name.clone()),
+                    updated: m.date_modified.filter(|d| !d.is_empty()),
+                    also: Vec::new(),
                 }
             })
             .collect())

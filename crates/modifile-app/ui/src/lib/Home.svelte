@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { ui, go, chooseMfpack, isBusy, gameMenu, setPinned, addGamePack } from "./state.svelte";
+  import { ui, go, chooseMfpack, isBusy, gameMenu, setPinned } from "./state.svelte";
+  import { drag, draggable, ordered } from "./reorder.svelte";
   import type { GameView } from "./api";
   import Icon from "./Icon.svelte";
   import Thumb from "./Thumb.svelte";
@@ -38,11 +39,13 @@
   const othersShown = $derived(showAll || !!q);
 </script>
 
-{#snippet tile(game: GameView)}
-  <div class="game" role="button" tabindex="0"
+{#snippet tile(game: GameView, group: string, list: GameView[])}
+  <div class="game" role="button" tabindex="0" title="Drag to move"
+    class:lifted={drag.group === group && drag.id === game.id}
     onclick={() => go({ page: "game", game: game.id })}
     onkeydown={(e) => e.key === "Enter" && go({ page: "game", game: game.id })}
-    oncontextmenu={(e) => gameMenu(e, game)}>
+    oncontextmenu={(e) => gameMenu(e, game)}
+    use:draggable={{ id: game.id, group, ids: () => list.map((g) => g.id), axis: "grid" }}>
     <div class="art">
       <Thumb src={game.icon} label={game.name} size={185} radius={13} badge={game.badge} />
       <button class="pin" class:on={game.pinned} disabled={isBusy(`pin-${game.id}`)}
@@ -87,7 +90,7 @@
     {#if pinned.length}
       <h3 class="label">On your side bar</h3>
       <div class="grid">
-        {#each pinned as game (game.id)}{@render tile(game)}{/each}
+        {#each ordered("home-pinned", pinned) as game (game.id)}{@render tile(game, "home-pinned", pinned)}{/each}
       </div>
     {:else if !q}
       <p class="muted small">No games on your side bar yet. Pin the ones you play from the list below.</p>
@@ -98,9 +101,8 @@
     <div class="head">
       <h2>All supported games</h2>
       <span class="muted grow small">{ui.games.length} games · pin the ones you play; the rest stay here.</span>
-      <button class="small" onclick={addGamePack} disabled={isBusy("add-game")}
-        title="A game pack is a .toml file describing where a game keeps its mods. See “Writing a game pack” in the README.">
-        <Icon name="plus" size={18} />Add a game from a .toml…
+      <button class="small" onclick={() => go({ page: "add-game" })}>
+        <Icon name="plus" size={18} />Add a game…
       </button>
       {#if !q}
         <button class="small ghost" onclick={toggleAll}>
@@ -111,11 +113,11 @@
     {#if othersShown}
       {#if others.length}
         <div class="grid">
-          {#each others as game (game.id)}{@render tile(game)}{/each}
+          {#each ordered("home-others", others) as game (game.id)}{@render tile(game, "home-others", others)}{/each}
         </div>
       {:else if q && !pinned.length}
         <p class="muted small">No supported game matches “{query.trim()}”. If someone has written a pack for it,
-          add it with <b>Add a game from a .toml…</b></p>
+          add it with <button class="link" onclick={() => go({ page: "add-game" })}>Add a game</button>.</p>
       {:else if !q}
         <p class="muted small">Every game is on your side bar.</p>
       {/if}
@@ -166,6 +168,8 @@
   .accent-text { color: var(--accent); }
   .art :global(.thumb), .art :global(.icon-img) { width: 100% !important; height: 100% !important; }
   .game:hover .art { outline-color: var(--accent); }
+  .game.lifted { opacity: 0.85; }
+  .game.lifted .art { outline-color: var(--accent); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45); }
   .name { font-weight: 600; margin-top: 8px; }
   .meta { color: var(--muted); }
   .profiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(350px, 1fr)); gap: 12px; }

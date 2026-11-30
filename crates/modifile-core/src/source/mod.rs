@@ -538,6 +538,218 @@ pub struct SearchHit {
     pub icon_url: Option<String>,
     /// Who wrote it, where the index says so.
     pub author: Option<String>,
+    /// When it last changed (RFC 3339), where the index says so. A mod nobody
+    /// has touched in years is worth knowing about before adding it.
+    pub updated: Option<String>,
+    /// The same project found on other sites, after `merge_same` has run.
+    /// The hit itself is the copy Modifile would rather install.
+    pub also: Vec<SearchHit>,
+}
+
+/// What a popularity figure counts. They are not comparable with each other:
+/// a hundred stars is a lot, a hundred downloads is nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PopularityUnit {
+    Stars,
+    Likes,
+    Downloads,
+}
+
+impl PopularityUnit {
+    pub fn of(kind: SourceKind) -> Self {
+        if kind.is_forge() {
+            Self::Stars
+        } else if kind == SourceKind::GameBanana {
+            // GameBanana's search results carry likes, not downloads.
+            Self::Likes
+        } else {
+            Self::Downloads
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stars => "stars",
+            Self::Likes => "likes",
+            Self::Downloads => "downloads",
+        }
+    }
+}
+
+/// Fold results that are the same project on different sites into one.
+///
+/// Many authors publish to both Modrinth and CurseForge, and a list showing
+/// each mod twice makes you pick between copies without saying they are the
+/// same thing. Each group keeps the place of its first result and is led by
+/// the copy that is easiest to keep: Modrinth needs no key, never withholds a
+/// file and says which versions fit; CurseForge comes last for the opposite
+/// reasons. The others stay in `also`, so the choice is still there.
+///
+/// Two results are the same project when their names match and either the
+/// author or the source code does, or when the source code matches and one
+/// name contains the other ("Sodium" and the repository `sodium-fabric`). A
+/// name alone is not enough: reuploads under someone else's name exist.
+pub fn merge_same(hits: Vec<SearchHit>) -> Vec<SearchHit> {
+    let mut groups: Vec<Vec<SearchHit>> = Vec::new();
+    for hit in hits {
+        let home = groups.iter().position(|group| {
+            !group.iter().any(|h| h.id.kind == hit.id.kind)
+                && group.iter().any(|h| same_project(h, &hit))
+        });
+        match home {
+            Some(i) => groups[i].push(hit),
+            None => groups.push(vec![hit]),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|mut group| {
+            // Stable, so equal preferences keep the index's own order.
+            group.sort_by_key(preference);
+            let mut lead = group.remove(0);
+            for other in &group {
+                fill(&mut lead.icon_url, &other.icon_url);
+                fill(&mut lead.source_url, &other.source_url);
+                fill(&mut lead.license, &other.license);
+                fill(&mut lead.author, &other.author);
+                if lead.description.trim().is_empty() {
+                    lead.description.clone_from(&other.description);
+                }
+            }
+            lead.also = group;
+            lead
+        })
+        .collect()
+}
+
+/// 1234 as "1.2k", 2500000 as "2.5M".
+fn round_count(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+fn fill(slot: &mut Option<String>, from: &Option<String>) {
+    if slot.is_none() {
+        slot.clone_from(from);
+    }
+}
+
+/// Lower is better. A copy that cannot be installed goes last whatever its site.
+fn preference(hit: &SearchHit) -> u8 {
+    let site = match hit.id.kind {
+        SourceKind::Modrinth => 0,
+        SourceKind::Thunderstore | SourceKind::GameBanana => 1,
+        SourceKind::GitHub | SourceKind::GitLab | SourceKind::Gitea => 2,
+        SourceKind::CurseForge => 3,
+        SourceKind::Local => 4,
+    };
+    if hit.installable == Some(false) {
+        site + 10
+    } else {
+        site
+    }
+}
+
+/// Letters and digits only, lower case, with bracketed asides dropped:
+/// "Just Enough Items (JEI)" and "just-enough-items" both become
+/// `justenoughitems`.
+fn plain(s: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    for c in s.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            c if depth == 0 && c.is_alphanumeric() => out.extend(c.to_lowercase()),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A forge's title is `owner/repo`; the repository name is the mod's name.
+fn plain_title(hit: &SearchHit) -> String {
+    if hit.id.kind.is_forge() {
+        plain(&hit.id.repo)
+    } else {
+        plain(&hit.title)
+    }
+}
+
+/// A source address reduced to host and path, and only when it names a
+/// project (`github.com/owner/repo`) rather than a person or a chat server
+/// (`discord.gg/abc`), which one author shares across all their mods.
+fn plain_url(url: &str) -> Option<String> {
+    let mut u = url.trim().to_lowercase();
+    for prefix in ["https://", "http://"] {
+        if let Some(rest) = u.strip_prefix(prefix) {
+            u = rest.to_string();
+        }
+    }
+    if let Some(rest) = u.strip_prefix("www.") {
+        u = rest.to_string();
+    }
+    let u = u.trim_end_matches('/').trim_end_matches(".git").to_string();
+    let parts: Vec<&str> = u.split('/').filter(|p| !p.is_empty()).collect();
+    (parts.len() >= 3).then(|| parts[..3].join("/"))
+}
+
+fn same_project(a: &SearchHit, b: &SearchHit) -> bool {
+    let (ta, tb) = (plain_title(a), plain_title(b));
+    if ta.is_empty() || tb.is_empty() {
+        return false;
+    }
+    let same_code = match (
+        a.source_url.as_deref().and_then(plain_url),
+        b.source_url.as_deref().and_then(plain_url),
+    ) {
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    };
+    let same_author = match (a.author.as_deref().map(plain), b.author.as_deref().map(plain)) {
+        (Some(x), Some(y)) => !x.is_empty() && x == y,
+        _ => false,
+    };
+    if ta == tb {
+        return same_code || same_author;
+    }
+    // Same code under a reworded name: "Sodium Options API" and, on another
+    // site, "Sodium/Embeddium Options API". Every word of the shorter name is
+    // in the longer, or one run-together name contains the other.
+    let close = ta.contains(&tb) || tb.contains(&ta) || {
+        let (wa, wb) = (words(a), words(b));
+        let (short, long) = if wa.len() <= wb.len() { (&wa, &wb) } else { (&wb, &wa) };
+        !short.is_empty() && short.iter().all(|w| long.contains(w))
+    };
+    same_code && (close || same_author)
+}
+
+/// The words of a name, each in `plain` form, bracketed asides dropped.
+fn words(hit: &SearchHit) -> Vec<String> {
+    let name = if hit.id.kind.is_forge() { &hit.id.repo } else { &hit.title };
+    let mut depth = 0usize;
+    let mut out = Vec::new();
+    let mut word = String::new();
+    for c in name.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            c if depth == 0 && c.is_alphanumeric() => word.extend(c.to_lowercase()),
+            _ => {}
+        }
+        if !c.is_alphanumeric() && !word.is_empty() {
+            out.push(std::mem::take(&mut word));
+        }
+    }
+    if !word.is_empty() {
+        out.push(word);
+    }
+    out
 }
 
 /// The long form of a project, for a page about one mod rather than a row in a
@@ -569,23 +781,39 @@ pub struct Details {
 impl SearchHit {
     /// The popularity figure with its unit, because a forge counts stars and a
     /// storefront counts downloads — printing "200618606 stars" is nonsense.
+    ///
+    /// For a project found on several sites, the downloads from all of them:
+    /// that is how many people use it, wherever they got it.
     pub fn popularity(&self) -> String {
-        let n = self.stars;
-        let rounded = if n >= 1_000_000 {
-            format!("{:.1}M", n as f64 / 1_000_000.0)
-        } else if n >= 1_000 {
-            format!("{:.1}k", n as f64 / 1_000.0)
-        } else {
-            n.to_string()
-        };
-        if self.id.kind.is_forge() {
-            format!("{rounded} stars")
-        } else if self.id.kind == SourceKind::GameBanana {
-            // GameBanana's search results carry likes, not downloads.
-            format!("{rounded} likes")
-        } else {
-            format!("{rounded} downloads")
-        }
+        let (count, unit) = self.popularity_count();
+        format!("{} {}", round_count(count), unit.label())
+    }
+
+    /// This copy's own figure, ignoring the other sites.
+    pub fn own_popularity(&self) -> String {
+        format!("{} {}", round_count(self.stars), PopularityUnit::of(self.id.kind).label())
+    }
+
+    /// The figure to sort by. Downloads where any site counts them, summed;
+    /// otherwise likes, otherwise stars. Sort by the unit first, then the count.
+    pub fn popularity_count(&self) -> (u64, PopularityUnit) {
+        std::iter::once(self)
+            .chain(&self.also)
+            .map(|h| (PopularityUnit::of(h.id.kind), h.stars))
+            .fold(None, |best: Option<(u64, PopularityUnit)>, (unit, n)| match best {
+                Some((total, have)) if have == unit => Some((total + n, unit)),
+                Some((total, have)) if have > unit => Some((total, have)),
+                _ => Some((n, unit)),
+            })
+            .unwrap_or((0, PopularityUnit::Downloads))
+    }
+
+    /// The newest change on any of the sites it is on.
+    pub fn newest_update(&self) -> Option<&str> {
+        std::iter::once(self)
+            .chain(&self.also)
+            .filter_map(|h| h.updated.as_deref())
+            .max()
     }
 
     /// Something readable for a list. CurseForge ids are bare numbers, so the
@@ -635,6 +863,87 @@ pub struct RepoInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hit(id: ModId, title: &str, author: &str, code: Option<&str>, count: u64) -> SearchHit {
+        SearchHit {
+            id,
+            title: title.to_string(),
+            description: String::new(),
+            stars: count,
+            license: None,
+            source_url: code.map(str::to_string),
+            installable: Some(true),
+            icon_url: None,
+            author: Some(author.to_string()),
+            updated: None,
+            also: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_same_mod_on_two_sites_is_one_result_led_by_modrinth() {
+        let cf = |id: &str| ModId::project(SourceKind::CurseForge, id);
+        let mr = |id: &str| ModId::project(SourceKind::Modrinth, id);
+        let merged = merge_same(vec![
+            // CurseForge answered first, but Modrinth's copy should lead.
+            hit(cf("238222"), "Just Enough Items (JEI)", "mezz", None, 400_000_000),
+            hit(mr("sodium"), "Sodium", "jellysquid3", Some("https://github.com/CaffeineMC/sodium"), 60_000_000),
+            hit(mr("jei"), "Just Enough Items", "mezz", None, 20_000_000),
+            hit(cf("394468"), "Sodium", "jellysquid3_", None, 30_000_000),
+            // Same name, someone else, no shared code: a reupload, kept apart.
+            hit(cf("999"), "Sodium", "SomeoneElse", None, 5),
+            // The repository itself, by a different name.
+            hit(ModId::github("CaffeineMC", "sodium-fabric"), "CaffeineMC/sodium-fabric", "CaffeineMC",
+                Some("https://github.com/CaffeineMC/sodium/"), 5_000),
+        ]);
+        let ids: Vec<String> = merged.iter().map(|h| h.id.to_string()).collect();
+        assert_eq!(ids, ["modrinth:jei", "modrinth:sodium", "curseforge:999"]);
+
+        let jei = &merged[0];
+        assert_eq!(jei.also.len(), 1);
+        assert_eq!(jei.also[0].id, cf("238222"));
+        assert_eq!(jei.popularity(), "420.0M downloads", "downloads from both sites count");
+        assert_eq!(jei.own_popularity(), "20.0M downloads");
+
+        let sodium = &merged[1];
+        let others: Vec<SourceKind> = sodium.also.iter().map(|h| h.id.kind).collect();
+        assert_eq!(others, [SourceKind::GitHub, SourceKind::CurseForge]);
+        assert_eq!(sodium.popularity_count(), (90_000_000, PopularityUnit::Downloads), "stars are not added to downloads");
+    }
+
+    #[test]
+    fn a_reworded_name_over_the_same_code_is_the_same_mod() {
+        let code = Some("https://github.com/txnimc/SodiumOptionsAPI");
+        let merged = merge_same(vec![
+            hit(ModId::project(SourceKind::Modrinth, "sodium-options-api"), "Sodium Options API", "txnimc", code, 1),
+            hit(ModId::project(SourceKind::CurseForge, "1103431"), "Sodium/Embeddium Options API", "Toni", code, 1),
+            // Same code, unrelated words, someone else: not merged.
+            hit(ModId::project(SourceKind::GameBanana, "5"), "Fancy Lights", "Other", code, 1),
+        ]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].also.len(), 1);
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_installed_does_not_lead() {
+        let mut blocked = hit(ModId::project(SourceKind::Modrinth, "x"), "Thing", "a", None, 1);
+        blocked.installable = Some(false);
+        let merged = merge_same(vec![
+            blocked,
+            hit(ModId::project(SourceKind::CurseForge, "1"), "Thing", "a", None, 1),
+        ]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].id.kind, SourceKind::CurseForge);
+    }
+
+    #[test]
+    fn a_chat_link_is_not_shared_code() {
+        let merged = merge_same(vec![
+            hit(ModId::project(SourceKind::Modrinth, "a"), "Alpha", "x", Some("https://discord.gg/abc"), 1),
+            hit(ModId::project(SourceKind::CurseForge, "1"), "Alpha Plus", "y", Some("https://discord.gg/abc"), 1),
+        ]);
+        assert_eq!(merged.len(), 2);
+    }
 
     #[test]
     fn parses_every_spelling() {

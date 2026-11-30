@@ -35,6 +35,15 @@ pub struct PackUpdate {
     pub kept_out: Vec<ModId>,
     /// Mods the user added themselves. Always kept.
     pub yours: Vec<ModId>,
+    /// Pack mods already on the version the new pack holds.
+    pub unchanged: Vec<ModId>,
+    /// Config files a `.mfpack` carries. An update does not apply them (your
+    /// own configs stay as they are); opening the pack as a new profile does.
+    pub pack_configs: usize,
+    /// The new pack carries files of its own (a store modpack's overrides).
+    /// They replace the old version's, except configs you already have,
+    /// which are never overwritten.
+    pub pack_files: bool,
     pub game_version: Option<String>,
     pub loader: Option<String>,
     pub loader_version: Option<String>,
@@ -168,6 +177,9 @@ impl Engine {
             _ => None,
         };
         let mut icon = None;
+        let pack_configs = mfpack
+            .as_ref()
+            .map_or(0, |b| b.configs.values().map(|files| files.len()).sum());
         let (new_profile, new_lock) = match mfpack {
             Some(bundle) => {
                 if bundle.game != profile.game {
@@ -202,6 +214,9 @@ impl Engine {
                 .filter(|m| !is_pack(m))
                 .map(|m| m.id.clone())
                 .collect(),
+            unchanged: Vec::new(),
+            pack_configs,
+            pack_files: new_profile.mods.iter().any(|m| is_pack_files(&m.id)),
             legacy,
             game_version: new_profile.game_version.clone(),
             loader: new_profile.loader.clone(),
@@ -227,7 +242,7 @@ impl Engine {
                     from: held(old),
                     to: held(new),
                 }),
-                Some(_) => {}
+                Some(_) => update.unchanged.push(new.id.clone()),
             }
         }
         for old in profile
@@ -386,6 +401,9 @@ mod tests {
             changed: vec![],
             kept_out: vec![],
             yours: vec![],
+            unchanged: vec![],
+            pack_configs: 0,
+            pack_files: false,
             game_version: None,
             loader: None,
             loader_version: None,
@@ -469,6 +487,7 @@ mod tests {
         assert_eq!(names(&update.changed), ["sodium"]);
         assert_eq!(update.kept_out.iter().map(|i| i.repo.clone()).collect::<Vec<_>>(), ["iris"]);
         assert_eq!(update.yours.iter().map(|i| i.repo.clone()).collect::<Vec<_>>(), ["mine"]);
+        assert!(update.unchanged.is_empty(), "sodium moved and iris stays out");
 
         engine.apply_pack_update(&mut profile, update).unwrap();
         let ids: Vec<String> = profile.mods.iter().map(|m| m.id.repo.clone()).collect();

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { open, save } from "@tauri-apps/plugin-dialog";
   import Thumb from "./Thumb.svelte";
-  import { api, loaderName, type ForeignSite, type ProfileView, type Summary, type SyncResult } from "./api";
+  import { api, bytes, loaderName, type ForeignSite, type ProfileView, type Summary, type SyncResult } from "./api";
   import { ui, go, gameById, refreshGames, run, toast, isBusy, clearProgress, hintSeen, markHintSeen, type ProfileTab } from "./state.svelte";
   import ProgressBar from "./ProgressBar.svelte";
   import Icon from "./Icon.svelte";
@@ -35,6 +35,10 @@
   let modal: "" | "version" | "pack" | "rename" | "delete" | "updates" = $state(packFile ? "pack" : "");
   let renameTo = $state(name);
   let deleteWord = $state("");
+  // On by default: a deleted profile's mods are rarely wanted again, and
+  // anything another profile uses is kept whatever this says.
+  let deleteDownloads = $state(true);
+  const downloadedSize = $derived(view ? view.mods.reduce((sum, m) => sum + (m.downloaded ? m.size : 0), 0) : 0);
   let menu = $state(false);
   /// Mods found in the game folder that need an answer before activating.
   let foreign = $state<ForeignSite[] | null>(null);
@@ -64,6 +68,31 @@
       /* names fall back to ids */
     }
   }
+
+  // Whether the game is running with this profile's mods in it, checked
+  // every few seconds while the profile is open, so the mod list locks the
+  // moment the game starts and unlocks when it closes.
+  const runningNow = $derived(ui.running[key] ?? null);
+  $effect(() => {
+    const k = key;
+    let stopped = false;
+    const check = async () => {
+      try {
+        const what = await api.profileRunning(game, name);
+        if (stopped) return;
+        if (what) ui.running[k] = what;
+        else delete ui.running[k];
+      } catch {
+        /* unknown: leave it as it was */
+      }
+    };
+    check();
+    const timer = setInterval(check, 3000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  });
 
   $effect(() => {
     reload().then(() => {
@@ -183,7 +212,7 @@
   }
 
   async function remove() {
-    if (await run("delete", "Deleting", () => api.deleteProfile(game, name)) === undefined) return;
+    if (await run("delete", "Deleting", () => api.deleteProfile(game, name, deleteDownloads)) === undefined) return;
     await refreshGames();
     go({ page: "game", game });
   }
@@ -333,6 +362,12 @@
       {#if ui.progress[key] && (downloading || isBusy(`apply-updates-${key}`))}
         <div class="headbar"><ProgressBar progress={ui.progress[key]} compact /></div>
       {/if}
+      {#if runningNow}
+        <div class="notice warn small running">
+          <Icon name="alert" size={20} />
+          <span><b>{runningNow}.</b> Its mods are locked until you close it: adding, removing or changing mods under a running game can crash it or damage a world.</span>
+        </div>
+      {/if}
     </header>
 
     <section class="content">
@@ -402,9 +437,16 @@
   {:else if modal === "delete"}
     <Modal title="Delete {name}?" onclose={() => (modal = "")} width={575}>
       <p>
-        This removes the profile, its mod list and its saved settings. Downloads and other profiles are
-        untouched. A server folder you chose stays where it is, without this profile's mods.
+        This removes the profile, its mod list and its saved settings. Other profiles are untouched. A server
+        folder you chose stays where it is, without this profile's mods.
       </p>
+      <label class="row small check">
+        <input type="checkbox" bind:checked={deleteDownloads} />
+        <span>
+          <b>Also delete its downloaded mods</b>{#if downloadedSize} (up to {bytes(downloadedSize)}){/if}.
+          <span class="muted">Mods another profile also uses are kept.</span>
+        </span>
+      </label>
       <label class="col small">Type <b>{name}</b> to confirm<input bind:value={deleteWord} /></label>
       {#snippet footer()}
         <button class="ghost" onclick={() => (modal = "")}>Cancel</button>
@@ -444,6 +486,10 @@
   .count { font-size: 14px; background: var(--raised); border-radius: 10px; padding: 0 8px; color: var(--muted); }
   .content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .headbar { margin: 0 -30px; display: flex; }
+  .running { margin-top: 12px; display: flex; gap: 10px; align-items: flex-start; }
+  .running :global(svg) { flex: none; color: var(--warn); margin-top: 1px; }
+  .check { align-items: flex-start; gap: 10px; cursor: pointer; }
+  .check input { margin-top: 3px; width: auto; }
   .headbar :global(.track) { border-radius: 0; height: 4px; }
   .menuwrap { position: relative; }
   .menu {
