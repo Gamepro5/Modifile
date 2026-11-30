@@ -1,7 +1,35 @@
 # Modifile
 
-A universal mod manager. It files your mods into place and then gets out of the
-way — nothing to keep open, no duplicated game installs, no ads, no account.
+One mod manager for all your games.
+
+## Why Modifile
+
+Modding a handful of games usually means a handful of mod managers: the
+CurseForge app for Minecraft and World of Warcraft, r2modman or Thunderstore Mod
+Manager for Valheim and R.E.P.O., Prism for Minecraft again, and a pile of
+manual downloads for everything on GameBanana. Each is another app to install,
+update and learn, and several come with ads, accounts and launchers that keep
+running in the background.
+
+Modifile replaces all of them with one small app:
+
+- **Every game in one place.** Minecraft, World of Warcraft, Valheim, R.E.P.O.,
+  Team Fortress 2, and any other game someone writes a short pack file for,
+  with mods from Modrinth, CurseForge, Thunderstore, GameBanana, GitHub and
+  more.
+- **Light on your disk.** Each download is stored once and shared by every
+  profile that uses it. Ten profiles of one modpack take the space of one,
+  switching profiles copies nothing, and a profile itself is a small text file.
+- **No ads, no account, no bloat.** Nothing to sign in to, nothing tracking
+  you, nothing running while you play. Everything happens on your own
+  computer; the only traffic is downloading the mods you asked for and, if you
+  leave it on, checking for a newer Modifile.
+- **Your old setup comes with you.** Profiles from CurseForge, r2modman,
+  Thunderstore Mod Manager, Prism and the Modrinth App come over with the same
+  mods at the same versions (see
+  [Coming from another mod manager](#coming-from-another-mod-manager)).
+
+It files your mods into place and then gets out of the way.
 
 Two binaries, no runtime dependencies:
 
@@ -22,10 +50,11 @@ Two binaries, no runtime dependencies:
    links into the game directory. A profile costs a text file. Switching
    profiles moves zero bytes.
 3. **Game support is data, not code.** A game pack is a TOML file. It can
-   express paths and globs and nothing else — it cannot execute anything, which
+   express paths and globs and nothing else. It cannot execute anything, which
    matters when packs come from strangers.
-4. **Only auditable mods.** GitHub Releases, public source, and a trust ladder
-   that refuses to pretend a compiled binary is readable source.
+4. **Honest about what it installs.** A trust ladder that refuses to pretend a
+   compiled binary is readable source, and holds back compiled mods with no
+   public source unless you allow them.
 
 ## Download
 
@@ -34,9 +63,9 @@ Prebuilt releases for Windows and Linux are on the
 
 | file | for |
 |---|---|
-| `…-x86_64-windows-setup.exe` | Windows — installs Modifile for your user (no admin prompt), adds it to the Start menu and Windows search, puts `modifile` on your PATH, and registers it under **Settings → Apps** so it can be uninstalled like anything else |
-| `…-x86_64-windows.zip` | Windows, portable — unpack anywhere and run |
-| `…-x86_64-linux.tar.gz` | Linux — unpack and run |
+| `…-x86_64-windows-setup.exe` | Windows: installs Modifile for your user (no admin prompt), adds it to the Start menu and Windows search, puts `modifile` on your PATH, and registers it under **Settings → Apps** so it can be uninstalled like anything else |
+| `…-x86_64-windows.zip` | Windows, portable: unpack anywhere and run |
+| `…-x86_64-linux.tar.gz` | Linux: unpack and run |
 
 The archives hold both binaries and depend on nothing else. The Linux build is
 made on Ubuntu 22.04, so glibc 2.35 or newer is enough. Verify a download
@@ -50,7 +79,7 @@ settings in `%APPDATA%\modifile` stay, as do mods already deployed into games.
 Or build it yourself; see [Building](#building).
 
 Mods come from GitHub, GitLab, Gitea/Forgejo, Modrinth, Thunderstore and
-CurseForge, and **modpacks** from Modrinth, Thunderstore and CurseForge — so one
+CurseForge, and **modpacks** from Modrinth, Thunderstore and CurseForge, so one
 tool covers a Minecraft `.mrpack` and a R.E.P.O. Thunderstore pack without
 keeping two launchers around.
 
@@ -67,7 +96,7 @@ screens instead of one long column:
   it came from (and whether that pack has a newer version), and Play / Start
   server / Download. Tabs below: **Mods**, **Add mods**, **Installs**,
   **Settings files**, **Activity**.
-- **Mods** is a dense table — icon, name, version, side, status — with filters
+- **Mods** is a dense table (icon, name, version, side, status) with filters
   (from the pack, added by you, libraries, disabled, held back, needs attention),
   bulk actions, and an inspector for the selected mod: its builds for your
   version, which side it installs on, what needs it, where its source is.
@@ -98,24 +127,24 @@ It is outside the workspace's `default-members` until it replaces
 
 **Every Minecraft profile has a folder of its own.** It is installed and stays
 installed; the Minecraft launcher gets a `<profile> (Modifile)` entry pointing
-its game directory there, with the profile's loader build selected — so it
+its game directory there, with the profile's loader build selected, so it
 works however you start the game. `.minecraft` stays vanilla and profiles never
-swap each other out. A profile can still be switched to the old behaviour —
-swapped into `.minecraft` on Activate — under **Installs**, or with
+swap each other out. A profile can still be switched to the old behaviour
+(swapped into `.minecraft` on Activate) under **Installs**, or with
 `modifile set <profile> --install shared`.
 
 **Servers are built, not found.** Give a profile a folder and Modifile puts a
 dedicated server there:
 
 - the server jar, checked against Mojang's published SHA-1;
-- the loader — Fabric's server launcher, or **Forge / NeoForge by running their
+- the loader: Fabric's server launcher, or **Forge / NeoForge by running their
   official installer** (`--installServer`), downloaded from their own Maven;
 - `start.bat` and `start.sh`, with the memory you chose, which work without
   Modifile;
 - `eula.txt`, only when you say you accept the EULA;
 - the profile's mods, minus the client-only ones.
 
-The folder then stays in step with the profile — every download updates it —
+The folder then stays in step with the profile (every download updates it)
 and is never swapped. **Start server** opens it in a console window of its own,
 so closing Modifile does not stop it. Worlds and `server.properties` are never
 touched, and deleting the profile leaves the folder.
@@ -128,13 +157,13 @@ modifile server start pack
 
 **Java is found, not demanded.** Each Minecraft version says which Java it was
 built for. Modifile looks on `PATH`, `JAVA_HOME`, the usual vendor folders, and
-inside the Minecraft launcher's own runtimes — which everybody who plays already
-has — and picks the exact major, or the nearest newer one.
+inside the Minecraft launcher's own runtimes (which everybody who plays already
+has), and picks the exact major, or the nearest newer one.
 
 **Versions are chosen from what exists.** The game version comes from Mojang's
 list and the loader build from Fabric's, Quilt's, Forge's or NeoForge's own,
 instead of a text box. Mods are resolved only against builds for that version
-and loader — on CurseForge too, which used to accept a Fabric build into a Forge
+and loader, on CurseForge too, which used to accept a Fabric build into a Forge
 profile. Changing either first shows, mod by mod, which have a build for the
 new combination; the ones that do not are switched off, not removed.
 
@@ -147,7 +176,7 @@ modifile compat pack --game-version 1.21.1 --apply
 
 **Dependencies and sides.** Adding a mod adds the libraries it declares as
 required (Fabric API for most Fabric mods), marked as such, and keeps a mod its
-source calls client-only — shaders, Sodium, minimaps — off the server.
+source calls client-only (shaders, Sodium, minimaps) off the server.
 
 **Memory.** The launcher's default 2 GB is too little for a big pack, so each
 profile gets a suggestion that grows with its mod count (4 GB past 40 mods,
@@ -160,7 +189,7 @@ game takes a memory size (`[launch.memory]`, with `default_mb`, `min_mb` and
 `scale_with_mods`), and a `.mfpack` may carry `memory_mb`. Neither can carry
 arguments: Java arguments alone can run programs (`-XX:OnOutOfMemoryError`,
 `-javaagent`), and a pack must never name something to execute. Extra
-arguments are a setting you type, per profile — Java arguments for Minecraft,
+arguments are a setting you type, per profile: Java arguments for Minecraft,
 game arguments for anything Play starts.
 
 ## Modpacks remember where they came from
@@ -179,14 +208,55 @@ modifile pack update pack --from ./Newer.Pack.mrpack --yes
 
 ## Quick start (GUI)
 
-Run `modifile-gui`. Everything is doable from the window — you never need the
+Run `modifile-gui`. Everything is doable from the window; you never need the
 terminal.
+
+The first start opens a short walkthrough. Its second step is the one-time
+chore worth doing straight away: a **CurseForge API key**, without which
+CurseForge mods and modpacks don't download at all, and a **GitHub token**,
+without which a large pack can run into GitHub's 60-checks-an-hour limit. You
+can paste both right there. **Settings → Hints → Reset hints** shows the
+walkthrough again.
+
+The side bar holds your games: at first, the ones found on this PC or with
+profiles. Right-click one to unpin it; the home page (the **+** at the bottom of
+the side bar) lists **all supported games** with a search and a pin on each,
+and **Add a game from a .toml…** adds a game from a pack file someone wrote
+(see [Writing a game pack](#writing-a-game-pack)). A game you added can be
+removed again from its page; the ones Modifile ships are only ever unpinned.
+
+### Coming from another mod manager
+
+**From another app…** (home page or a game's page), or `modifile migrate`,
+turns another manager's profile into a Modifile one. It finds them in their
+usual places, or reads any folder you point at:
+
+| App | What it reads |
+| --- | --- |
+| CurseForge (Minecraft) | `minecraftinstance.json`: game version, loader, the exact CurseForge file of every mod |
+| CurseForge (World of Warcraft and other games) | `agent/GameInstances/AddonGameInstance.json`: each game folder it manages, with the exact file of every addon, on or off. Point at the game folder (`…\_retail_`) or pick it from the list |
+| r2modman, Thunderstore Mod Manager | `mods.yml`: Thunderstore packages at exact versions, on or off, plus `BepInEx/config` |
+| Prism Launcher, MultiMC | `mmc-pack.json` for the version and loader; `mods/.index` for the exact CurseForge file of each mod, even ones Prism failed to download; then the remaining jars. An instance made from a CurseForge modpack stays that pack, so it can be updated as one |
+| Modrinth App, any folder of jars | each jar looked up on Modrinth by checksum, which also tells the version and loader |
+| Gale, any BepInEx folder | the `manifest.json` each Thunderstore package leaves in its plugin folder |
+
+Mods keep their exact versions and whether they were switched on. Jars no
+index knows become mods from your own files, one each. Settings come along
+(`config/`, `defaultconfigs/`, `kubejs/`, `scripts/`, `options.txt`, resource
+and shader packs, and whatever else a modpack put there); worlds stay where
+they are. The other app's files are only read.
+
+WoW addons brought over from CurseForge are still in the game folder
+afterwards. Activating the new profile there finds them identical to what it
+would install and takes them over, rather than copying anything; addons
+CurseForge didn't manage get the usual
+[adopt / move out / leave](#mods-that-were-already-there) question.
 
 1. Pick your game from the rail down the left, or the **Choose a game** grid.
 2. **＋ New profile**, or **Import a modpack…** to start from someone else's.
 3. **Browse mods** to search, or paste a link. **Check for updates** downloads
    them; **Activate** puts them in the game.
-4. Launch the game however you normally do — or press **▶ Play**, which gives
+4. Launch the game however you normally do, or press **▶ Play**, which gives
    the profile its own folder and leaves your install untouched.
 
 **Modifile is still not a launcher**, in the sense that matters: nothing has to
@@ -195,7 +265,7 @@ the game a directory and gets out of the way. See [Play](#play).
 
 The window is arranged the way a storefront client is, because that part of
 CurseForge is genuinely good: a rail of games, a page per game, tabs for
-profiles and browsing. What is missing is the rest of it — no ads, no account,
+profiles and browsing. What is missing is the rest of it: no ads, no account,
 no background service, no duplicated game installs. Mod icons, screenshots and
 game art are fetched from the same indexes the mods come from and cached on
 disk; **Settings → Artwork** turns the lot off and frees the textures, and
@@ -208,7 +278,7 @@ can activate it again whenever.
 If your game folder wasn't found automatically, press **Choose folder…** in the
 **Game folders** card on that game's page. The choice is remembered for every
 profile of that game. **Settings** holds the GitHub token, the artwork and
-update switches, and the download cleanup — and **Settings → Games & folders**
+update switches, and the download cleanup, and **Settings → Games & folders**
 shows every game's detected paths at once.
 
 ## Quick start (CLI)
@@ -237,8 +307,8 @@ automatically on first run, with their versions and saved settings.
 
 **Updates are per profile.** `modifile update <profile>` touches that profile
 and nothing else; in the GUI, *Check for updates* does the profile on screen.
-Updating everything is a separate, explicit thing — `modifile update --all`, or
-*Check every game for updates* on the all-games page — because it downloads a
+Updating everything is a separate, explicit thing (`modifile update --all`, or
+*Check every game for updates* on the all-games page), because it downloads a
 lot and changes profiles you were not looking at.
 
 A mod can be restricted to one side of the game, which matters for a dedicated
@@ -254,7 +324,7 @@ control, shown for games that actually have a dedicated server.
 Then launch the game however you normally do.
 
 `modifile auth` saves a GitHub token. Without one you get GitHub's 60 requests/hour,
-and an unauthenticated `304 Not Modified` still spends one of them — with a
+and an unauthenticated `304 Not Modified` still spends one of them. With a
 token you get 5000/hour and revalidations become free.
 
 ### The rest of the commands
@@ -281,7 +351,7 @@ token you get 5000/hour and revalidations become free.
 | `modifile trust` | what Modifile is currently willing to install |
 | `modifile trust --allow-no-source true` | accept mods nobody can audit |
 | `modifile root <profile> <target> <path>` | point a target at a directory autodetection missed |
-| `modifile verify <profile>` | check the deployment is intact — finds files a game patch clobbered |
+| `modifile verify <profile>` | check the deployment is intact; finds files a game patch clobbered |
 | `modifile repair <profile>` | checksum the stored copies and put changed or missing files back |
 | `modifile undeploy <game> <target>` | remove everything, leaving a clean game directory |
 | `modifile storage` | what is downloaded and which profiles still want it |
@@ -360,7 +430,7 @@ package them the way the releases are packaged, into `dist/`:
 There is nothing to cross-compile with: the Linux build needs a C toolchain for
 `aws-lc-sys` and the windowing headers for the GUI, so `build_all.ps1` hands
 that half to WSL rather than pretending. For an actual release, push a tag and
-let the runners do it — they build each platform on its own machine, and Linux
+let the runners do it. They build each platform on its own machine, and Linux
 on an older distro than yours:
 
 ```sh
@@ -370,7 +440,7 @@ git push origin v1.0            # .github/workflows/release.yml
 
 That builds both platforms and attaches the archives and `SHA256SUMS.txt` to a
 draft release, leaving the notes for you to edit before publishing. Publishing
-a release from the GitHub web UI works too — the archives are uploaded into it
+a release from the GitHub web UI works too; the archives are uploaded into it
 when the build finishes. Either way the tag may be written `v1.0` or `1.0`, but
 it has to start with a digit or a `v`.
 
@@ -379,7 +449,18 @@ it has to start with a digit or a `v`.
 Bundled packs: **World of Warcraft** (retail, Classic Era, progression Classic,
 Forever),
 **Valheim** (client + dedicated server), **Minecraft** (client + dedicated
-server), **R.E.P.O.** Adding a game means writing a TOML file, not recompiling.
+server), **R.E.P.O.**, **Team Fortress 2**. Adding a game means writing a TOML
+file, not recompiling.
+
+### Online games and anti-cheat
+
+Team Fortress 2 is played on Valve's servers under VAC, its anti-cheat. Some
+mods are allowed there (HUDs, hitsounds, most cosmetic skins) and some can get
+an account banned for good, and Modifile has no way to tell which: it installs
+files, it does not judge them. So the game's page carries a warning, the first
+activation asks you to confirm you understand, and `modifile activate` repeats
+it. Any pack for an online game whose servers the publisher runs can do the
+same with an `[online]` section (see below).
 
 Dedicated servers are first-class. A Valheim profile deploys to the client and
 the server from one mod list; a Minecraft profile sends `.jar` files to both
@@ -424,6 +505,21 @@ targets = ["client"]          # omit for all targets
 mutable = false               # true = a default the user will edit: copied,
                               # only if absent, and never removed
 skip    = false               # true = matched and deliberately not installed
+strip_components = 0          # drop this many leading folders first
+wrap    = false               # true = put it in a folder named after the
+                              # download (TF2's custom/<name>/), for archives
+                              # that ship that folder's contents loose
+
+# Files inside a mod folder that are the game's own, never offered for
+# adopting or moving out. Globs from the game folder; a top-level key, so it
+# goes above the first [section].
+game_owned = ["tf/custom/readme.txt", "tf/custom/workshop/**"]
+
+# For an online game whose servers the publisher polices: shown on the game's
+# page and confirmed once before mods first go in.
+[online]
+anti_cheat = "VAC"
+note = "What is known to be allowed, and what is not."
 
 # A target may also name how to start the game. Paths inside the game folder
 # only — a pack can never name a command. See "Play".
@@ -471,20 +567,27 @@ Steam libraries are discovered by parsing `libraryfolders.vdf`, so a game on a
 second drive is found without configuration.
 
 `unpack` is declared rather than sniffed on purpose: a Minecraft `.jar` is a zip
-that must be installed **unopened**, and file magic cannot tell you that.
+that must be installed **unopened**, and file magic cannot tell you that. What
+gets unpacked can be a `.zip`, `.7z` or `.rar`; the format is told from the
+file's first bytes, since a GameBanana `.zip` is sometimes a RAR inside.
+
+In globs, `*` matches across folders too: `*.res` matches `hud/resource/a.res`
+as well as `a.res`. To act only on files at the top of an archive, put a
+`*/**` rule above it, which claims everything inside a folder first.
 
 `skip` exists because matching is first-wins and the general rules carry no
 target restriction. A modpack's `client-overrides/config/**` has to be claimed
 for the server by *something*, or it falls through to the plain config rule and
-gets planted on a dedicated server — which is the one thing naming the tree
+gets planted on a dedicated server, which is the one thing naming the tree
 "client" was meant to prevent. The same rule keeps Thunderstore's `manifest.json`
 and `icon.png` out of a game directory.
 
-In `[search]`, `thunderstore_community` is the slug in the site's own URL —
+In `[search]`, `thunderstore_community` is the slug in the site's own URL:
 `thunderstore.io/c/repo/` is `"repo"`. It is what lets a downloaded Thunderstore
 pack be matched to a game, because a Thunderstore package records no game
 anywhere. `curseforge_class_id` and `curseforge_modpack_class_id` are per-game
-numbers, not universal ones.
+numbers, not universal ones. `gamebanana_game_id` is the number in the game's
+GameBanana address: `gamebanana.com/games/297` is Team Fortress 2.
 
 ## Downloads are not an archive
 
@@ -492,8 +595,8 @@ Updating a mod does not keep the old version around. The superseded download is
 removed as part of the update, because nothing references it and re-downloading
 is one request.
 
-A download is *not* waste just because its profile is switched off — that is
-what profiles are for — so those are kept and labelled as such:
+A download is *not* waste just because its profile is switched off (that is
+what profiles are for), so those are kept and labelled as such:
 
 ```
 3 download(s), 1.4 MB total
@@ -536,24 +639,24 @@ CurseForge pack zips alike.
 **A mod that will not download can be a file instead.** Select it, and the
 inspector offers **Use a file instead…**: the file someone sent you takes the
 mod's place, keeping whether it was on and which side it runs on. It is managed
-like any other mod — it just does not update itself.
+like any other mod; it just does not update itself.
 
 **CurseForge mods carry their exact file.** A shared pack records each
 CurseForge mod's file id, so the receiver fetches that one file directly
 instead of searching the project by name. Files whose authors switched off
 third-party downloads (all of FTB's, for example) are fetched from CurseForge's
 CDN by default; Settings → Sources has the switch, and the receiver needs their
-own CurseForge key — the app links to where to get one.
+own CurseForge key. The app links to where to get one.
 
-Importing never overwrites an existing profile — a second import of the same
+Importing never overwrites an existing profile: a second import of the same
 file becomes `raiding-2`. Pass `--latest` to take the newest release of each mod
 instead of the exporter's versions, and `--no-configs` when exporting to leave
 your settings out.
 
 ### Held versions
 
-An import that keeps the sender's versions — **Exactly as they had it**, or
-`import` without `--latest` — holds every mod at the version they were running.
+An import that keeps the sender's versions (**Exactly as they had it**, or
+`import` without `--latest`) holds every mod at the version they were running.
 That is the point of it: a shared setup is one that was known to work together.
 The consequence is that checking for updates will not move those mods, ever, and
 an update check that stays quiet about it is indistinguishable from being up to
@@ -568,7 +671,7 @@ a held mod, and says which ones have been overtaken:
 
 The GUI marks those mods `held at 0.9.9.15 · 0.9.9.21 out`, and its update button
 reads **Download these versions** rather than *Check for updates* when every mod
-in the profile is held — because that is what pressing it does.
+in the profile is held, because that is what pressing it does.
 
 Moving one, or all of them:
 
@@ -578,24 +681,51 @@ modifile hold raiding Grantapher/ValheimPlus 0.9.9.21
 modifile hold raiding Grantapher/ValheimPlus --latest
 ```
 
-In the GUI the same choices are on each mod's version menu — including **Choose
-a version…**, which lists what that mod has actually published — and *More →
+In the GUI the same choices are on each mod's version menu, including **Choose
+a version…**, which lists what that mod has actually published. *More →
 Take the newest for all held mods* releases the lot at once.
 
 ## Mods that were already there
 
-Modifile never deletes a file it did not place. If you modded by hand before, or
+Modifile never deletes a file it did not place.
+
+**A file that is byte for byte the one a mod installs is simply taken over.**
+Activating compares it with the downloaded copy, and if they match, records it
+as the profile's where it stands, so a game folder you moved to another
+drive, restored from a backup, or filled with the same addons by hand is not a
+wall of "skipped" lines. If the whole game folder moved and the old one is
+gone, Modifile follows it to the new place, and Deactivate still takes
+everything out.
+
+**Anything else, the app asks about before activating**, item by item (an
+addon folder, a jar, a plugin):
+
+- **Adopt**: it becomes part of the profile. A Minecraft jar Modrinth knows by
+  its checksum becomes that Modrinth mod at that exact version, so it updates
+  like any other; anything else becomes a mod from your own file, after
+  checking the game's pack would install it exactly where it already is. A
+  different build of a mod the profile already has is moved aside, so the
+  profile's build goes in.
+- **Move out**: moved into `set-aside/` in Modifile's data folder. Nothing is
+  deleted.
+- **Leave them**: untouched, and not asked about again until **Settings →
+  Hints → Reset hints**. The app says plainly why this is a bad mix: Deactivate
+  cannot take out what it did not put in, so keep hand-managed mods in a
+  different folder (a profile's own folder, or another copy of the game) and
+  use Activate/Deactivate only where Modifile manages everything.
+
+The rest of this section is the CLI and the older egui window. If you modded by hand before, or
 another manager left something behind, **Refresh** in the GUI (or
 `modifile verify <profile>`) reports every file in your mod folders as one of:
 
-- **intact** — placed by Modifile, unchanged
-- **changed** — placed by Modifile, then edited or overwritten by a game update
-- **missing** — placed by Modifile, now gone
-- **foreign** — Modifile did not put it there
+- **intact**: placed by Modifile, unchanged
+- **changed**: placed by Modifile, then edited or overwritten by a game update
+- **missing**: placed by Modifile, now gone
+- **foreign**: Modifile did not put it there
 
 A foreign file that sits exactly where one of your profile's mods goes is marked
 **BLOCKING**, because activating will skip that mod rather than overwrite your
-file — so the mod silently would not install. Either delete the old file, or use
+file, so the mod silently would not install. Either delete the old file, or use
 **Replace them and activate** / `modifile activate <profile> --force` to let
 Modifile take it over.
 
@@ -609,14 +739,14 @@ perfectly installed until someone thinks to ask.
 or missing file to the version in the lockfile. Foreign files are never touched.
 
 It checksums the store first, and that order matters. A deployed file is a hard
-link to the stored one — the same bytes under two names — so a tool that writes
+link to the stored one (the same bytes under two names), so a tool that writes
 to the game's copy in place has written through into the store as well. Linking
 that entry back into the game folder would only reinstall the damage. Anything
 that fails its checksum is deleted and downloaded again; everything else is
 restored from the copy you already have, with no download at all.
 
 Store files are kept read-only for the same reason, so the common version of
-this — something overwriting a mod file in place — fails at the write instead of
+this (something overwriting a mod file in place) fails at the write instead of
 quietly corrupting the only good copy. Config files are exempt: they are seeded
 as real copies and belong to the profile, because the game is supposed to
 rewrite them.
@@ -627,13 +757,13 @@ damaged, and get a record the next time they are fetched.
 ## Mod loaders
 
 Most games need something installed *into* the game before it reads mods at
-all — BepInEx for Unity games, Fabric or NeoForge for Minecraft. Install the
+all: BepInEx for Unity games, Fabric or NeoForge for Minecraft. Install the
 mods without it and everything lands correctly while the game ignores all of
 it, which is the most confusing way for modding to fail. So Modifile installs
 loaders too, and warns at activation when one is missing.
 
 A loader is declared in the game's pack, so adding a game means adding its
-loader as well — no new build of Modifile. Three kinds cover what exists:
+loader as well, with no new build of Modifile. Three kinds cover what exists:
 
 ```toml
 # 1. `archive` — extract over the game. Most Unity modding.
@@ -666,7 +796,7 @@ kind = "installer"
 page = "https://neoforged.net/"
 ```
 
-Games that need no loader — World of Warcraft reads addons natively — simply
+Games that need no loader (World of Warcraft reads addons natively) simply
 declare none, and the loader UI never appears.
 
 A game with exactly one loader does not make you choose it. Installing covers
@@ -676,21 +806,21 @@ own directory. Files you have edited, configs especially, survive a reinstall.
 **Which build gets installed is decided by the game, not by your computer.** A
 `winhttp.dll` loader is useless to a native Linux build and essential to a
 Windows one running under Proton, so Modifile looks at what is actually in the
-game folder — a `.exe` means the Windows loader even on Linux, a `.x86_64` means
+game folder: a `.exe` means the Windows loader even on Linux, a `.x86_64` means
 the Linux loader even when driven from a Windows desktop over a file share.
 Only when the folder says nothing does it fall back to the host.
 
 ## Config files belong to the profile
 
 A mod's `.dll` is immutable content and is hard-linked out of the shared store.
-Its config file is the opposite — the game rewrites it on startup, you edit it,
+Its config file is the opposite: the game rewrites it on startup, you edit it,
 and two profiles want different values. Hard-linking one would write your edit
 straight back into the shared store and leak it into every other profile using
 that mod.
 
 So directories listed under `[state]` are profile-owned. The **first** time you
 activate a profile, settings already sitting in the game folder are adopted into
-it — you do not lose the ValheimPlus config you spent an evening tuning. After
+it, so you do not lose the ValheimPlus config you spent an evening tuning. After
 that, switching profiles captures the outgoing profile's configs into its own
 keeping and restores the incoming profile's. A raiding profile and a hardcore profile can run the same
 ValheimPlus build with completely different `valheim_plus.cfg` files, and
@@ -698,7 +828,7 @@ neither ever touches the other.
 
 Defaults shipped inside a mod archive are marked `mutable = true`: copied in
 only when nothing is there yet, then yours. That is also why a mod *update*
-never overwrites your settings — the new default is only used if no file exists.
+never overwrites your settings: the new default is only used if no file exists.
 
 **Your edits are never the only copy.** The mod's pristine default stays in the
 content-addressed store, immutable and keyed by artifact hash, so resetting is
@@ -716,18 +846,18 @@ modifile config import raiding --from-folder ./backup
 takes what's already sitting in the game folder and makes it this profile's.
 The same controls are in the GUI under **CONFIGS**.
 
-Extensions are not assumed anywhere. `[state]` captures the whole directory —
+Extensions are not assumed anywhere. `[state]` captures the whole directory:
 `.cfg`, Forge's `.toml`, Fabric's `.json`, nested folders, anything a mod
 writes. Install rules match the config *directory* rather than a file
 extension, for the same reason.
 
 **Known limit:** a mod that stores settings outside the declared `[state]`
-directories — next to its DLL, or in a file at the game root — is not covered.
+directories (next to its DLL, or in a file at the game root) is not covered.
 Add that path to the pack's `[state] paths` to fix it, no rebuild needed.
 
 ## Mod changes are blocked while the game runs
 
-Swapping a plugin under a live game corrupts both the game's state and ours —
+Swapping a plugin under a live game corrupts both the game's state and ours:
 the DLLs are mapped into memory, and the game rewrites its configs on exit,
 which would overwrite whatever was just captured. So deploy and undeploy refuse
 while the game is running, with no override flag.
@@ -735,12 +865,12 @@ while the game is running, with no override flag.
 A pack declares the executables that count via `processes`. That list is
 authoritative rather than "anything running from the game folder", because WoW
 ships `Utils/WowVoiceProxy.exe`, which outlives the game and would otherwise
-block modding permanently. Packs that declare no names — Minecraft, whose
-process is `javaw.exe` — fall back to folder-based detection.
+block modding permanently. Packs that declare no names (Minecraft, whose
+process is `javaw.exe`) fall back to folder-based detection.
 
 ### Servers on another machine
 
-A game folder on a file share works — point a profile at the UNC path
+A game folder on a file share works. Point a profile at the UNC path
 (`\\host\share\ValheimServer\server`) or the mount point. Two things change:
 
 - **Deployment falls back to copying.** Hard links cannot span machines, so the
@@ -748,7 +878,7 @@ A game folder on a file share works — point a profile at the UNC path
   a few megabytes, so this is rarely worth caring about.
 - **The running-game guard cannot see that machine.** Its process list is not
   ours. Rather than silently passing, deploy refuses with an explanation and
-  requires you to state that the server is stopped — `--confirm-stopped` on the
+  requires you to state that the server is stopped: `--confirm-stopped` on the
   CLI, a checkbox on the target card in the GUI. Locally there is still no
   override, because locally we can actually check.
 
@@ -768,9 +898,9 @@ binaries, and nothing about a public repo proves the binary came from it.
 | badge | meaning |
 |---|---|
 | **verified build** | GitHub proves this exact file was built from the public source |
-| **readable source** | the mod ships as source — every file can be opened and read |
+| **readable source** | the mod ships as source; every file can be opened and read |
 | **unverified binary** | a compiled file; the source is public but nothing proves the file matches it |
-| **no licence** | a compiled file with no open-source licence to check against — refused |
+| **no licence** | a compiled file with no open-source licence to check against; refused |
 
 Textures, fonts and sounds are opaque but inert, and do not demote a mod. Only
 files that can *execute* code you cannot read do.
@@ -786,7 +916,8 @@ quietly re-uploaded under the same tag is detected.
 | **GitLab** | no | gitlab.com and self-hosted |
 | **Gitea / Forgejo** | no | Codeberg and self-hosted |
 | **Modrinth** | no | publishes each project's source repository |
-| **Thunderstore** | no | where BepInEx games' mods are — Valheim, R.E.P.O. |
+| **Thunderstore** | no | where BepInEx games' mods are: Valheim, R.E.P.O. |
+| **GameBanana** | no | Source games (TF2, Half-Life 2, Garry's Mod) and many others; see below |
 | **CurseForge** | **yours** | see below |
 
 Paste a URL from any of them, or use a short id:
@@ -800,7 +931,18 @@ modifile add x https://codeberg.org/owner/repo
 modifile add x gitea:git.example.com/owner/repo      # self-hosted
 modifile add repo-main thunderstore:Zehs/REPOLib
 modifile add repo-main https://thunderstore.io/c/repo/p/Zehs/REPOLib/
+modifile add tf2-main gamebanana:26852
+modifile add tf2-main https://gamebanana.com/mods/26852
 ```
+
+### GameBanana
+
+A GameBanana mod has files rather than versions, and two files side by side
+are as often variants (a colour and a plain build of one HUD) as old and new.
+So each file is offered as a version, newest first: the newest installs, a new
+upload shows up as an update, and to use the other variant you pick it in the
+mod's versions like any other, which holds it there. Files GameBanana's own
+virus scan has not cleared are not offered.
 
 ### Finding a mod
 
@@ -812,7 +954,7 @@ Which index is searched is a property of the game, declared in its pack. For
 Minecraft that is Modrinth; **for World of Warcraft it is GitHub**, because
 Modrinth carries no WoW addons and the addons Modifile can install are exactly
 the ones publishing GitHub releases. Results are marked `[no releases]` when
-nothing installable is published, and each one shows where its source lives — so
+nothing installable is published, and each one shows where its source lives, so
 search also answers "what is this mod's repository?".
 
 ### CurseForge
@@ -844,13 +986,13 @@ modifile selfupdate --check-on-startup false # stop looking
 modifile selfupdate --automatic true         # install without asking
 ```
 
-In the app a button appears in the status bar — *"Modifile 1.3 is out —
-update"* — then *"Restart to use 1.3"*, and Settings → Updates has both
+In the app a button appears in the status bar, *"Update to Modifile
+1.3"*, then *"Restart to use 1.3"*, and Settings → Updates has both
 switches and a **Check now**.
 
 **Moving to the new app is an ordinary update.** The Tauri app is published as
 `modifile-gui` (`.exe` on Windows; on Linux, an AppImage under that name), the
-name every install already has, so an older copy updates straight onto it —
+name every install already has, so an older copy updates straight onto it:
 same folder, same shortcuts, same data. Downloads have an hour, not a minute:
 a stall is what fails one, not a slow line.
 
@@ -869,7 +1011,7 @@ without asking* and it stops asking.
 **It is verified before anything is replaced.** GitHub publishes a SHA-256 for
 every release asset through its API, and the release carries a `SHA256SUMS.txt`;
 both are checked. A release publishing neither is refused rather than installed
-on trust. What that proves is that the bytes are the ones GitHub is serving —
+on trust. What that proves is that the bytes are the ones GitHub is serving,
 not that they are benign. Nothing downloaded can prove that, and this project
 does not tell that lie about mods either.
 
@@ -891,7 +1033,7 @@ git tag v1.2 && git push origin v1.2
 # 3. Check the archives, edit the notes, press Publish.
 ```
 
-Nobody is offered an update until you press Publish — drafts are invisible to
+Nobody is offered an update until you press Publish. Drafts are invisible to
 the API, which is the point of building them as drafts.
 
 **The version in `Cargo.toml` must match the tag.** Modifile decides whether it
@@ -902,8 +1044,8 @@ workflow refuses to build a tag that disagrees, so this cannot ship by accident.
 
 ## Play
 
-Some people want a launcher. The obvious way to build one — put the mods in the
-game folder, take them out when the game closes — is also a bad one: a crash, a
+Some people want a launcher. The obvious way to build one (put the mods in the
+game folder, take them out when the game closes) is also a bad one: a crash, a
 power cut, or simply closing Modifile leaves the install modified.
 
 Other launchers do not have this problem because **they do not revert anything.
@@ -926,13 +1068,13 @@ modifile play raiding      # give this profile its own folder, point the game at
 
 **Instances are nearly free here.** Other launchers duplicate mod files per
 profile. Modifile deploys by hard link from one content-addressed store, so ten
-instances of the same 900 MB pack cost 900 MB and some directory entries — a
+instances of the same 900 MB pack cost 900 MB and some directory entries; a
 real 91-mod pack measures *909 MB on disk, 0 duplicated*. The only per-instance
 data is saves and configs, which you wanted separate anyway.
 
 **One file does go into the game folder**, and only one: the injector. A
 doorstop shim is a DLL the game loads by name at startup, so it cannot live
-anywhere else. It does nothing on its own — started from Steam or a shortcut,
+anywhere else. It does nothing on its own: started from Steam or a shortcut,
 the game finds a doorstop that has not been told to do anything and runs
 vanilla. Minecraft needs not even that.
 
@@ -954,11 +1096,11 @@ doorstop_config.ini  …               954 total
 | **World of Warcraft** | **no** | addons must live in `Interface/AddOns`; there is no redirection |
 
 A game that cannot be instanced gets **no Play button**, and says why. Giving it
-one would mean modifying the install and putting it back — exactly the design
+one would mean modifying the install and putting it back, exactly the design
 this replaced.
 
 For Minecraft the profile's own folder *is* the instance, and the launcher
-entry Modifile writes selects the profile's loader build — not
+entry Modifile writes selects the profile's loader build, not
 `latest-release`, which earlier builds left behind and which quietly launched
 vanilla. The launcher owns the process, so Play opens the launcher with that
 entry ready.
@@ -969,7 +1111,7 @@ find out twenty minutes later.
 
 ### How a game gets started
 
-Steam first, where it applies — that keeps Proton, cloud saves and the overlay,
+Steam first, where it applies. That keeps Proton, cloud saves and the overlay,
 all of which running the executable directly would lose. Otherwise the pack may
 name an executable *inside the game folder you chose*:
 
@@ -982,12 +1124,12 @@ launch = ["Wow.exe", "World of Warcraft.app"]   # first one that exists wins
 cannot execute anything; that rule does not get relaxed for a Play button. A
 pack-declared path may not be absolute, may not contain `..`, may not carry a
 drive letter, and must still resolve inside the game directory after symlinks
-are followed — there is a test asserting the bundled packs stay on the right
+are followed; there is a test asserting the bundled packs stay on the right
 side of that line.
 
 A free-form command line is a **user** setting, kept in `launch.json` and never
 readable from a pack. That is the escape hatch for a game whose launcher lives
-elsewhere — Minecraft's does, so its pack declares nothing and says so:
+elsewhere. Minecraft's does, so its pack declares nothing and says so:
 
 ```sh
 modifile play mc --set-command "java -jar /path/to/launcher.jar"
@@ -996,8 +1138,8 @@ modifile play mc --set-command "java -jar /path/to/launcher.jar"
 ## Modpacks
 
 **A modpack is a profile somebody else assembled.** It carries exactly what a
-profile holds — a game version, a loader, a pinned mod list and a tree of config
-files — so importing one writes a profile and stops. The mods are fetched by the
+profile holds (a game version, a loader, a pinned mod list and a tree of config
+files), so importing one writes a profile and stops. The mods are fetched by the
 next `modifile update`, through the same resolve, verify and trust path every
 other mod takes. A pack gets no shortcut past the trust ladder for arriving in
 bulk.
@@ -1015,7 +1157,7 @@ Three formats, and the differences are the stores' choices rather than ours:
 | format | games | key needed |
 |---|---|---|
 | **Modrinth `.mrpack`** | Minecraft | no |
-| **Thunderstore** | any BepInEx game — Valheim, R.E.P.O. | no |
+| **Thunderstore** | any BepInEx game (Valheim, R.E.P.O.) | no |
 | **CurseForge** | Minecraft | **yours** |
 
 A source is a file you downloaded, a link you copied, or an id that
@@ -1036,8 +1178,8 @@ at a time into a combination nobody has tested. The mod list says which pins
 newer releases have passed, and `modifile hold <profile> <mod> --latest` takes
 one when you want it.
 
-A pack's own files — CurseForge and Modrinth call it `overrides/`, Thunderstore
-just ships them — are installed by the game pack's ordinary rules. Its configs
+A pack's own files (CurseForge and Modrinth call it `overrides/`, Thunderstore
+just ships them) are installed by the game pack's ordinary rules. Its configs
 become profile state you can edit, and two profiles from two packs keep two
 different sets.
 
@@ -1072,10 +1214,10 @@ Settings.
 
 - **No Nexus.** It gates download links behind a premium account, so there is
   nothing a client like this can fetch. CurseForge *is* supported now, on its
-  own terms — you supply the key, and some mods still cannot be fetched at all.
+  own terms: you supply the key, and some mods still cannot be fetched at all.
 - **Required dependencies only, and only from the indexes that declare them**
   (Modrinth and CurseForge). Optional ones are never added on their own, and a
-  version range a mod declares is not solved for — the newest build for your
+  version range a mod declares is not solved for; the newest build for your
   game version and loader is taken.
 - **Attestation checking is API-based, not full offline Sigstore verification.**
   The certificate chain and transparency log are not yet verified locally.
@@ -1088,7 +1230,7 @@ Settings.
   reported, not clobbered, unless `--force`.
 - Archive extraction rejects absolute paths, `..`, and drive letters (zip-slip).
 - A pack may name an executable to launch, but only inside the game directory
-  you chose, and only after canonicalisation — so a symlink out of the tree is
+  you chose, and only after canonicalisation, so a symlink out of the tree is
   refused too. A command line can only ever come from you.
 - The GitHub token is sent to GitHub hosts and nowhere else. It used to travel
   with every download, including to CurseForge and Modrinth CDNs.
@@ -1115,6 +1257,6 @@ packs/                 bundled game packs
 ```
 
 `cargo test` runs over 220 tests, including ones that exercise the bundled packs
-directly — flavor selection, client/server routing, zip-slip rejection,
+directly: flavor selection, client/server routing, zip-slip rejection,
 modpack override routing, and the refusal to let a pack name an executable
 outside the game folder.

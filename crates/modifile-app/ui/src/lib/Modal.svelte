@@ -6,12 +6,15 @@
     title,
     onclose,
     width = 700,
+    backdropCloses = true,
     children,
     footer,
   }: {
     title: string;
     onclose: () => void;
     width?: number;
+    /// Off for anything a stray click should not throw away.
+    backdropCloses?: boolean;
     children: Snippet;
     footer?: Snippet;
   } = $props();
@@ -23,7 +26,7 @@
 
 <svelte:window onkeydown={key} />
 
-<div class="backdrop" role="presentation" onmousedown={(e) => e.target === e.currentTarget && onclose()}>
+<div class="backdrop" role="presentation" onmousedown={(e) => backdropCloses && e.target === e.currentTarget && onclose()}>
   <div class="modal" style:width="{width}px" role="dialog" aria-label={title}>
     <header>
       <h2>{title}</h2>

@@ -295,6 +295,7 @@ pub struct Engine {
     pub modrinth: crate::source::modrinth::Modrinth,
     /// Keyless, and the index for most BepInEx games.
     pub thunderstore: crate::source::thunderstore::Thunderstore,
+    pub gamebanana: crate::source::gamebanana::GameBanana,
     /// GitLab, Gitea and Forgejo, including self-hosted instances.
     pub forge: crate::source::forge::Forge,
     /// Present only when the user has supplied their own CurseForge key.
@@ -403,6 +404,7 @@ impl Engine {
             store: Store::new(paths.store.clone()),
             modrinth: crate::source::modrinth::Modrinth::new(plain.clone()),
             thunderstore: crate::source::thunderstore::Thunderstore::new(plain.clone()),
+            gamebanana: crate::source::gamebanana::GameBanana::new(plain.clone()),
             forge: crate::source::forge::Forge::new(plain.clone()),
             curseforge: curseforge_key
                 .map(|key| crate::source::curseforge::CurseForge::new(plain, key, cf_direct)),
@@ -682,7 +684,7 @@ impl Engine {
                 _ => failures.push(SyncIssue {
                     id: entry.id.clone(),
                     message: "was added from a file, and that file is no longer in the \
-                              store — supply it again with `modifile add-file`"
+                              store. Supply it again with `modifile add-file`"
                         .to_string(),
                     waiting: false,
                 }),
@@ -943,6 +945,8 @@ impl Engine {
             crate::source::SourceKind::Thunderstore => {
                 self.thunderstore.resolve(id, pin, community).await
             }
+            // One request: the mod's page lists every file it has.
+            crate::source::SourceKind::GameBanana => self.gamebanana.releases(id).await,
             crate::source::SourceKind::CurseForge => {
                 let Some(cf) = &self.curseforge else {
                     return Err(Error::other(format!(
@@ -1047,7 +1051,7 @@ impl Engine {
             }
             return Err(Error::NotFound(match id.kind {
                 crate::source::SourceKind::GitHub => format!(
-                    "{id} has no GitHub releases — Modifile installs release assets, not \
+                    "{id} has no GitHub releases. Modifile installs release assets, not \
                      source checkouts"
                 ),
                 _ => format!("{id} has no downloadable releases"),
@@ -1361,8 +1365,32 @@ impl Engine {
         Some(self.paths.instance_dir(&profile.id()))
     }
 
+    /// What is installed in a game's own folder for one target.
+    ///
+    /// When the folder it was installed into is gone and the game is now
+    /// found somewhere else, the game was moved — to another drive, say — and
+    /// our files went with it. The record follows, so deactivating still takes
+    /// them out and activating does not see them as somebody else's.
     pub fn manifest(&self, game: &str, target: &str) -> Result<Option<Manifest>> {
-        Manifest::load(&self.paths.manifest_file(game, target))
+        let path = self.paths.manifest_file(game, target);
+        let Some(mut manifest) = Manifest::load(&path)? else {
+            return Ok(None);
+        };
+        if !manifest.root.exists() {
+            let now = self.pack(game).and_then(|pack| {
+                let t = pack.target(target)?;
+                self.roots
+                    .get(game, target)
+                    .filter(|p| p.is_dir())
+                    .cloned()
+                    .or_else(|| pack.detect(t).into_iter().next())
+            });
+            if let Some(now) = now.filter(|now| now != &manifest.root) {
+                manifest.rebase(&now);
+                manifest.save(&path)?;
+            }
+        }
+        Ok(Some(manifest))
     }
 
     /// Look at what is actually in a game's mod folders right now: ours,
@@ -1456,7 +1484,15 @@ impl Engine {
             });
         }
         Self::require_closed(pack, target, &plan.root, options)?;
-        let previous = self.manifest(&plan.game, &plan.target)?;
+        let mut previous = self.manifest(&plan.game, &plan.target)?;
+        // The game was installed somewhere else last time and that folder is
+        // gone: it was moved, so what we put there moved with it. Follow it,
+        // rather than treating every one of our files as a stranger's.
+        if let Some(m) = previous.as_mut() {
+            if m.root != plan.root && !m.root.exists() {
+                m.rebase(&plan.root);
+            }
+        }
         let state_dirs = pack.state_dirs(target, &plan.root);
 
         // 1. The outgoing profile keeps whatever it changed.
@@ -1573,7 +1609,7 @@ impl Engine {
         options: DeployOptions,
     ) -> Result<DeployReport> {
         let path = self.paths.manifest_file(game, target);
-        let Some(manifest) = Manifest::load(&path)? else {
+        let Some(manifest) = self.manifest(game, target)? else {
             return Ok(DeployReport::default());
         };
         let mut report = DeployReport::default();
@@ -1767,7 +1803,7 @@ impl Engine {
             .len();
         if size > MAX_CONFIG_BYTES {
             return Err(Error::other(format!(
-                "{} is {}, too large to edit here — open it in a text editor",
+                "{} is {}, too large to edit here. Open it in a text editor",
                 rel.display(),
                 format_bytes(size)
             )));
@@ -2043,7 +2079,7 @@ impl Engine {
         if looks_like_old_bundle(path) {
             return Err(Error::other(format!(
                 "`{}` is the old single-file profile, which Modifile no longer reads. \
-                 Ask whoever sent it to export again — the current format is a .mfpack, \
+                 Ask whoever sent it to export again: the current format is a .mfpack, \
                  and it carries the loader and game version that one could not.",
                 path.display()
             )));
@@ -2064,7 +2100,7 @@ impl Engine {
     ) -> Result<String> {
         if self.pack(&bundle.game).is_none() {
             return Err(Error::NotFound(format!(
-                "game pack `{}` — this profile is for a game you do not have a pack for",
+                "game pack `{}`. This profile is for a game you do not have a pack for",
                 bundle.game
             )));
         }
@@ -2138,7 +2174,7 @@ impl Engine {
             [only] => Ok(only.clone()),
             [] => Err(Error::NotFound(format!("a profile called `{spec}`"))),
             many => Err(Error::other(format!(
-                "`{spec}` is a profile in {} games — say which: {}.",
+                "`{spec}` is a profile in {} games. Say which: {}.",
                 many.len(),
                 many.iter()
                     .map(|id| id.qualified())
@@ -2298,8 +2334,7 @@ impl Engine {
         target: &str,
         options: DeployOptions,
     ) -> Result<(usize, Vec<PathBuf>)> {
-        let path = self.paths.manifest_file(game, target);
-        let Some(manifest) = Manifest::load(&path)? else {
+        let Some(manifest) = self.manifest(game, target)? else {
             return Ok((0, Vec::new()));
         };
         if let Some(pack) = self.pack(game) {
@@ -2330,7 +2365,7 @@ impl Engine {
         let profile = Profile::load(&file)?;
         if self.active_profiles(&profile.game).contains(&id.name) {
             return Err(Error::other(format!(
-                "`{}` is active — its mods are in the game folder right now. \
+                "`{}` is active, so its mods are in the game folder right now. \
                  Deactivate it first, so the game goes back to vanilla.",
                 id.name
             )));
@@ -2608,7 +2643,7 @@ impl Engine {
             return Err(Error::other(format!(
                 "{} cannot be launched with a profile. It reads its mods from one fixed \
                  place inside its own folder, so there is no way to point it somewhere \
-                 else for a single run — Modifile would have to modify the install and \
+                 else for a single run. Modifile would have to modify the install and \
                  put it back afterwards, and an interrupted session would leave it \
                  modified. Activate `{}` and start the game yourself instead.",
                 pack.pack.game.name, profile.name
@@ -2666,8 +2701,8 @@ impl Engine {
                 );
                 if !target_assembly.is_file() {
                     return Err(Error::other(format!(
-                        "this profile's mod loader is not installed in its own folder yet \
-                         — {} is missing. Install the loader for `{}` and try again.",
+                        "this profile's mod loader is not installed in its own folder yet: \
+                         {} is missing. Install the loader for `{}` and try again.",
                         target_assembly.display(),
                         profile.name
                     )));
@@ -2933,14 +2968,14 @@ impl Engine {
             // about a Modifile pack is both wrong and a dead end.
             if rels.iter().any(|rel| rel == crate::mfpack::INDEX_NAME) {
                 return Err(Error::other(format!(
-                    "`{}` is a Modifile pack, which this route does not read — it is for \
+                    "`{}` is a Modifile pack, which this route does not read. It is for \
                      CurseForge, Modrinth and Thunderstore packs. Open it with \
                      `modifile import` instead.",
                     staged.name
                 )));
             }
             return Err(Error::other(format!(
-                "`{}` is not a modpack — it holds no manifest.json (CurseForge or \
+                "`{}` is not a modpack: it holds no manifest.json (CurseForge or \
                  Thunderstore) and no modrinth.index.json (.mrpack). If it is a single \
                  mod, add it with `modifile add-file` instead.",
                 staged.name
@@ -2958,7 +2993,7 @@ impl Engine {
         let format = crate::modpack::sniff(&index_rel, &raw).ok_or_else(|| {
             Error::other(format!(
                 "`{index_rel}` in `{}` is not a modpack index in any format Modifile \
-                 reads — CurseForge, Modrinth `.mrpack` or Thunderstore.",
+                 reads (CurseForge, Modrinth `.mrpack` or Thunderstore).",
                 staged.name
             ))
         })?;
@@ -3202,7 +3237,7 @@ impl Engine {
 
         let pack = self.pack(&plan.game).ok_or_else(|| {
             Error::NotFound(format!(
-                "a game pack for `{}` — this modpack is for a game you have no pack for. \
+                "a game pack for `{}`. This modpack is for a game you have no pack for. \
                  Run `modifile init` to write the bundled ones.",
                 plan.game
             ))
@@ -3220,7 +3255,7 @@ impl Engine {
         report(Event::Pack {
             stage: "Reading".to_string(),
             detail: format!(
-                "{} — {} files, {} {}",
+                "{}: {} files, {} {}",
                 plan.label(),
                 plan.entries.len(),
                 plan.loader.clone().unwrap_or_else(|| "no loader".into()),
@@ -3758,6 +3793,10 @@ impl Engine {
     ) -> Result<Option<LoaderUpdate>> {
         use crate::loader::LoaderState;
 
+        // World of Warcraft and the like load addons themselves.
+        if pack.pack.loaders.is_empty() {
+            return Ok(None);
+        }
         let def = self.loader_def(pack, profile)?;
         if def.kind == crate::pack::LoaderKind::Installer {
             return Ok(None);
@@ -3828,7 +3867,7 @@ impl Engine {
             crate::pack::LoaderKind::FabricMeta => {
                 let game_version = profile.game_version.as_deref().ok_or_else(|| {
                     Error::other(
-                        "set the game version first — this loader is built for one".to_string(),
+                        "set the game version first; this loader is built for one".to_string(),
                     )
                 })?;
                 let builds = crate::loader::meta_loader_versions(
@@ -3880,8 +3919,8 @@ impl Engine {
                     .collect())
             }
             crate::pack::LoaderKind::Installer => Err(Error::other(format!(
-                "{} is installed by its own installer, so Modifile cannot choose its version \
-                 — pick one on {}",
+                "{} is installed by its own installer, so Modifile cannot choose its version. \
+                 Pick one on {}",
                 def.name, def.page
             ))),
         }
@@ -3983,7 +4022,7 @@ impl Engine {
             crate::pack::LoaderKind::FabricMeta => {
                 let game_version = profile.game_version.as_deref().ok_or_else(|| {
                     Error::other(
-                        "set the game version first — this loader is built for one"
+                        "set the game version first; this loader is built for one"
                             .to_string(),
                     )
                 })?;
@@ -4010,7 +4049,7 @@ impl Engine {
                 let patterns = def.assets_for(platform);
                 if patterns.is_empty() {
                     return Err(Error::other(format!(
-                        "{} publishes no {} build — install it from {}",
+                        "{} publishes no {} build. Install it from {}",
                         def.name,
                         platform.label(),
                         def.page
@@ -4127,7 +4166,7 @@ impl Engine {
             }
             crate::pack::LoaderKind::Installer => Err(Error::other(format!(
                 "{} has to be installed by its own installer, which patches the game and \
-                 must actually run. Get it from {} — Modifile handles the mods either way.",
+                 must actually run. Get it from {}; Modifile handles the mods either way.",
                 def.name, def.page
             ))),
         }
@@ -4164,6 +4203,10 @@ impl Engine {
                     .await
                     .unwrap_or_default(),
             );
+        }
+        // GameBanana: Source games and many others, keyless.
+        if let Some(game_id) = rules.gamebanana_game_id {
+            hits.extend(self.gamebanana.search(game_id, query).await.unwrap_or_default());
         }
         // Thunderstore is where the mods actually are for BepInEx games, and
         // it needs no key.
@@ -4218,6 +4261,7 @@ impl Engine {
         let rules = &pack.pack.search;
         match id.kind {
             crate::source::SourceKind::Modrinth => self.modrinth.details(id).await,
+            crate::source::SourceKind::GameBanana => self.gamebanana.details(id).await,
             crate::source::SourceKind::Thunderstore => {
                 self.thunderstore
                     .details(id, rules.thunderstore_community.as_deref())
@@ -4322,7 +4366,7 @@ impl Engine {
         // when there are plainly profiles present.
         if !found_any && !self.all_profiles().is_empty() {
             return Err(Error::other(
-                "no lockfiles could be read, but profiles exist — refusing to delete \
+                "no lockfiles could be read, but profiles exist. Refusing to delete \
                  downloads on that basis. Run an update first.",
             ));
         }
@@ -4492,7 +4536,7 @@ fn looks_like_old_bundle(path: &std::path::Path) -> bool {
 fn curseforge_key_needed() -> Error {
     Error::other(format!(
         "this modpack is built from CurseForge files, and fetching those needs an API key \
-         you obtain yourself — Overwolf issues them after a human review and forbids \
+         you obtain yourself. Overwolf issues them after a human review and forbids \
          sharing one, so an open-source binary cannot ship a working key. Get one at {} \
          and add it in Settings → Sources, or with `modifile auth --curseforge <key>`. \
          Modrinth `.mrpack` packs need no key at all.",
@@ -4876,6 +4920,133 @@ mod tests {
                 .any(|f| f.base == crate::deploy::Base::Instance),
             "Play should still install into the profile's own tree"
         );
+        std::fs::remove_dir_all(&paths.home).ok();
+    }
+
+    /// Moving the whole game folder (to another drive, say) takes our files
+    /// with it. Activating there must not call them somebody else's, and
+    /// deactivating must still take them out.
+    #[test]
+    fn a_moved_game_folder_keeps_its_mods_ours() {
+        let paths = scratch("moved-root");
+        let mut engine = Engine::open(paths.clone(), None).expect("engine");
+        let pack = bundled("valheim.toml");
+        let target = pack.target("client").expect("client target").clone();
+
+        let sha = "b".repeat(64);
+        let staging = paths.home.join("staging");
+        std::fs::create_dir_all(&staging).expect("staging");
+        let dll = staging.join("Moved.dll");
+        std::fs::write(&dll, b"a plugin that moves").expect("write");
+        engine.store.insert(&sha, &dll, "Moved.dll", false).expect("store insert");
+
+        let id = ModId::project(crate::source::SourceKind::Local, "moved");
+        let mut profile = Profile::new("main", "valheim");
+        profile.add(crate::profile::ModEntry::new(id.clone()));
+        let lock = Lock {
+            profile: "main".to_string(),
+            generated_ms: 0,
+            mods: vec![crate::profile::LockEntry {
+                id,
+                version: "1.0".to_string(),
+                asset: "Moved.dll".to_string(),
+                url: String::new(),
+                sha256: sha,
+                size: 19,
+                published_at: String::new(),
+                upstream: None,
+                trust: crate::trust::TrustReport {
+                    level: crate::TrustLevel::Unchecked,
+                    license: None,
+                    attested: false,
+                    readable_files: 0,
+                    data_files: 0,
+                    executable_files: 1,
+                    notes: Vec::new(),
+                },
+            }],
+        };
+
+        let before = paths.home.join("C").join("Valheim");
+        let after = paths.home.join("F").join("Valheim");
+        std::fs::create_dir_all(&before).expect("game dir");
+        std::fs::create_dir_all(after.parent().unwrap()).expect("new drive");
+        let options = DeployOptions { force: false, assume_stopped: true };
+        let plan = engine.plan(&pack, &profile, &lock, &target, &before).expect("plan");
+        engine.deploy(&pack, &target, &plan, &profile.id(), options).expect("deploy");
+        let placed: Vec<PathBuf> = plan.files.iter().map(|f| f.rel.clone()).collect();
+        assert!(!placed.is_empty());
+
+        // The user moves the game, and points Modifile at the new place.
+        std::fs::rename(&before, &after).expect("move the game");
+        engine.set_root("valheim", "client", after.clone()).expect("set root");
+
+        let plan = engine.plan(&pack, &profile, &lock, &target, &after).expect("plan");
+        let report = engine.deploy(&pack, &target, &plan, &profile.id(), options).expect("deploy");
+        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+        let manifest = engine.manifest("valheim", "client").unwrap().expect("manifest");
+        assert_eq!(manifest.root, after);
+
+        let report = engine.undeploy("valheim", "client", options).expect("undeploy");
+        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+        for rel in &placed {
+            assert!(!after.join(rel).exists(), "{} was left behind", rel.display());
+        }
+        std::fs::remove_dir_all(&paths.home).ok();
+    }
+
+    /// Deactivating after the move, without activating there first, finds
+    /// the files at the new place too.
+    #[test]
+    fn deactivating_follows_a_moved_game_folder() {
+        let paths = scratch("moved-undeploy");
+        // The record follows the game through the engine's own packs.
+        crate::install_bundled_packs(&paths).expect("packs");
+        let mut engine = Engine::open(paths.clone(), None).expect("engine");
+        let pack = bundled("valheim.toml");
+        let target = pack.target("client").expect("client target").clone();
+        let root = paths.home.join("old").join("Valheim");
+        std::fs::create_dir_all(root.join("BepInEx/plugins")).expect("game dir");
+        let file = root.join("BepInEx/plugins/Mine.dll");
+        std::fs::write(&file, b"ours").expect("write");
+        let manifest = Manifest {
+            game: "valheim".into(),
+            target: target.id.clone(),
+            profile: "main".into(),
+            root: root.clone(),
+            instance: None,
+            mode: Some(crate::deploy::LinkMode::Copy),
+            deployed_ms: 0,
+            active: true,
+            files: vec![crate::deploy::ManifestFile {
+                rel: PathBuf::from("BepInEx/plugins/Mine.dll"),
+                base: crate::deploy::Base::Game,
+                store_sha: "x".into(),
+                size: 4,
+                mtime_ms: std::fs::metadata(&file)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0),
+                mod_id: "local:mine".into(),
+            }],
+            created_dirs: vec![root.join("BepInEx/plugins")],
+        };
+        let path = paths.manifest_file("valheim", &target.id);
+        std::fs::create_dir_all(path.parent().unwrap()).expect("state dir");
+        manifest.save(&path).expect("save");
+
+        let moved = paths.home.join("new").join("Valheim");
+        std::fs::create_dir_all(moved.parent().unwrap()).expect("new place");
+        std::fs::rename(&root, &moved).expect("move");
+        engine.set_root("valheim", &target.id, moved.clone()).expect("set root");
+
+        let options = DeployOptions { force: false, assume_stopped: true };
+        let report = engine.undeploy("valheim", &target.id, options).expect("undeploy");
+        assert_eq!(report.removed, 1, "{:?}", report.skipped);
+        assert!(!moved.join("BepInEx/plugins/Mine.dll").exists());
+        assert!(!moved.join("BepInEx/plugins").exists(), "the folder we created goes too");
         std::fs::remove_dir_all(&paths.home).ok();
     }
 

@@ -169,6 +169,12 @@ pub struct HashedVersion {
     pub version_number: String,
     #[serde(default)]
     pub name: String,
+    /// What this build was published for. Lets a bare folder of jars say
+    /// which Minecraft and loader it is, by majority.
+    #[serde(default)]
+    pub game_versions: Vec<String>,
+    #[serde(default)]
+    pub loaders: Vec<String>,
 }
 
 /// Narrowing for games whose mods are version- and loader-specific.

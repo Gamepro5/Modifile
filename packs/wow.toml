@@ -5,7 +5,7 @@ id = "wow"
 name = "World of Warcraft (Retail)"
 description = """
 Addons are folders of Lua under Interface/AddOns. Because the shipped artifact
-is the source, every addon installed here reaches the `readable source` rung —
+is the source, every addon installed here reaches the `readable source` rung:
 you can open any file and read exactly what will run.
 Retail, Classic Era, progression Classic and Forever are separate games in
 Modifile, not flavors of one, because their addons are not interchangeable: they

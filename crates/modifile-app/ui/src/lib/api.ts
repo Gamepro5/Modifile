@@ -49,6 +49,53 @@ export interface GameView {
   instanced: boolean;
   targets: TargetView[];
   profiles: ProfileCard[];
+  /// On the side bar.
+  pinned: boolean;
+  /// Came with Modifile, rather than added from a pack file.
+  bundled: boolean;
+  /// For online games whose servers the publisher polices.
+  online: { anti_cheat: string | null; note: string } | null;
+}
+
+/// A profile in another mod manager.
+export interface FoundProfile {
+  app: string;
+  name: string;
+  game: string | null;
+  game_label: string | null;
+  path: string;
+  mods: number;
+  game_version: string | null;
+  loader: string | null;
+}
+export interface MigrateReport {
+  game: string;
+  profile: string;
+  mods: number;
+  own_files: number;
+  settings: number;
+  disabled: number;
+  skipped: [string, string][];
+  notes: string[];
+}
+
+/// Something in a game's mod folder that Modifile did not put there.
+export interface ForeignItem {
+  rel: string;
+  name: string;
+  is_dir: boolean;
+  files: number;
+  bytes: number;
+  /// A mod in this profile installs files here: this is another build of it.
+  overlaps: string | null;
+}
+export interface ForeignSite { target: string; target_name: string; root: string; items: ForeignItem[] }
+export interface AdoptReport {
+  identified: string[];
+  from_files: string[];
+  set_aside: string[];
+  failed: [string, string][];
+  backup: string | null;
 }
 
 export interface LoaderView {
@@ -253,12 +300,20 @@ export interface Settings {
   auto_update: boolean;
 }
 
+/// A classic GitHub token, named for you, with no scopes ticked.
+export const GITHUB_TOKEN_URL = "https://github.com/settings/tokens/new?description=Modifile&scopes=";
+export const CURSEFORGE_KEY_URL = "https://console.curseforge.com/?#/api-keys";
+
 export interface AppUpdate { version: string; published_at: string; size: number; web_url: string }
 
 const call = <T>(cmd: string, args: Record<string, unknown> = {}) => invoke<T>(cmd, args);
 
 export const api = {
   listGames: () => call<GameView[]>("list_games"),
+  /// `null` goes back to the default (pinned when found or in use).
+  setGamePinned: (game: string, pinned: boolean | null) => call<void>("set_game_pinned", { game, pinned }),
+  addGamePack: (path: string) => call<string>("add_game_pack", { path }),
+  removeGamePack: (game: string) => call<void>("remove_game_pack", { game }),
   profileView: (game: string, name: string) => call<ProfileView>("profile_view", { game, name }),
   profileSummaries: (game: string, name: string) =>
     call<Record<string, Summary>>("profile_summaries", { game, name }),
@@ -313,6 +368,14 @@ export const api = {
 
   activate: (game: string, name: string, force = false) => call<void>("activate", { game, name, force }),
   deactivate: (game: string, name: string) => call<void>("deactivate", { game, name }),
+  otherProfiles: () => call<FoundProfile[]>("other_profiles"),
+  inspectOtherProfile: (path: string) => call<FoundProfile>("inspect_other_profile", { path }),
+  migrateProfile: (path: string, game: string | null, name: string | null) =>
+    call<MigrateReport>("migrate_profile", { path, game, name }),
+  foreignCheck: (game: string, name: string) => call<ForeignSite[]>("foreign_check", { game, name }),
+  /// `adopt` false moves them out of the game folder instead.
+  foreignResolve: (game: string, name: string, target: string, rels: string[], adopt: boolean) =>
+    call<AdoptReport>("foreign_resolve", { game, name, target, rels, adopt }),
   setInstallMode: (game: string, name: string, target: string, mode: "own" | "shared") =>
     call<void>("set_install_mode", { game, name, target, mode }),
   play: (game: string, name: string) => call<string>("play", { game, name }),

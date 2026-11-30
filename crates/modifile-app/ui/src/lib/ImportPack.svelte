@@ -35,7 +35,7 @@
     });
     if (typeof file !== "string") return;
     if (file.toLowerCase().endsWith(".mfpack")) {
-      toast("warn", "That's a Modifile pack, not a store modpack — use Open .mfpack… instead.");
+      toast("warn", "That's a Modifile pack, not a store modpack. Use Open .mfpack… instead.");
       return;
     }
     install(file);
@@ -47,7 +47,7 @@
     <div class="notice good">
       <Icon name="check" />
       <div class="col">
-        <b>{result.profile} is ready — {result.mods} mods.</b>
+        <b>{result.profile} is ready with {result.mods} mods.</b>
         <span class="small">
           It remembers which pack it came from, so it can be updated later without losing mods you add or
           remove. Its mods start downloading when you open it.
@@ -58,7 +58,7 @@
     {#if result.skipped.length}
       <div class="notice warn col small">
         <b>{result.skipped.length} file(s) could not be taken</b>
-        {#each result.skipped as [file, why]}<span><code>{file}</code> — {why}</span>{/each}
+        {#each result.skipped as [file, why]}<span><code>{file}</code>: {why}</span>{/each}
       </div>
     {/if}
   {:else}

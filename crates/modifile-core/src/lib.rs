@@ -15,7 +15,9 @@ pub mod deploy;
 pub mod engine;
 pub mod error;
 /// Game artwork from Steam and Discord's catalogue, kept current by them.
+pub mod foreign;
 pub mod gameart;
+pub mod gamepack;
 pub mod hash;
 pub mod http;
 /// A profile's own picture, carried inside a `.mfpack`.
@@ -26,6 +28,7 @@ pub mod launch;
 pub mod loader;
 /// Modifile's own modpack format, `.mfpack`.
 pub mod mfpack;
+pub mod migrate;
 /// Minecraft's version list, server jars, Java, and the launcher.
 pub mod minecraft;
 /// Reading other people's modpack formats: CurseForge, Modrinth, Thunderstore.
@@ -77,6 +80,7 @@ pub const BUNDLED_PACKS: &[(&str, &str)] = &[
     ("valheim.toml", include_str!("../../../packs/valheim.toml")),
     ("repo.toml", include_str!("../../../packs/repo.toml")),
     ("minecraft.toml", include_str!("../../../packs/minecraft.toml")),
+    ("tf2.toml", include_str!("../../../packs/tf2.toml")),
 ];
 
 #[derive(Debug, Default, Clone)]

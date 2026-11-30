@@ -159,7 +159,7 @@ pub fn write_game_dir_profile(mc_dir: &Path, profile_name: &str, game_dir: &Path
     let path = mc_dir.join("launcher_profiles.json");
     if !path.exists() {
         return Err(Error::NotFound(format!(
-            "{} — Modifile writes a launcher profile pointing at this instance, and the \
+            "{}. Modifile writes a launcher profile pointing at this instance, and the \
              Minecraft launcher has not created its profile list yet. Run the launcher \
              once first.",
             path.display()

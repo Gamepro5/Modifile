@@ -46,7 +46,7 @@ enum Command {
         /// Fetch CurseForge files whose authors disabled third-party downloads.
         ///
         /// The bytes are the same ones your browser would get, but the API
-        /// withholds the URL deliberately and your key's terms cover this — if
+        /// withholds the URL deliberately and your key's terms cover this. If
         /// it is noticed, the key you obtained is what gets revoked. Your call.
         #[arg(long)]
         curseforge_direct: Option<bool>,
@@ -83,7 +83,7 @@ enum Command {
         no_deps: bool,
     },
     /// Which of a profile's mods have a build for another game version or
-    /// loader — and, with --apply, move the profile to it.
+    /// loader, and (with --apply) move the profile to it.
     Compat {
         profile: String,
         #[arg(long)]
@@ -106,7 +106,7 @@ enum Command {
     },
     /// Add a mod from a file you downloaded yourself.
     ///
-    /// For mods no API will hand over — a CurseForge project whose author
+    /// For mods no API will hand over: a CurseForge project whose author
     /// disabled third-party downloads, a private beta, your own build. Once
     /// imported it is managed like any other mod; only updates stay manual.
     AddFile {
@@ -138,7 +138,7 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
-    /// Put this profile's mods into the game. Modifile is not a launcher —
+    /// Put this profile's mods into the game. Modifile is not a launcher;
     /// afterwards you start the game however you normally do.
     #[command(alias = "deploy")]
     Activate {
@@ -165,8 +165,8 @@ enum Command {
         /// Confirm a remote server is stopped.
         #[arg(long)]
         confirm_stopped: bool,
-        /// Also delete installed files that have changed since — a build you
-        /// dropped in by hand, or a file a game update overwrote.
+        /// Also delete installed files that have changed since (a build you
+        /// dropped in by hand, or a file a game update overwrote).
         #[arg(long)]
         force: bool,
     },
@@ -254,7 +254,19 @@ enum Command {
         #[arg(long)]
         latest: bool,
     },
-    /// Check a deployment is still intact — this is how you find out a game
+    /// Bring a profile over from another mod manager: a CurseForge instance,
+    /// an r2modman or Thunderstore Mod Manager profile, a Prism instance, or
+    /// any folder of mods. With no path, lists the ones found on this PC.
+    Migrate {
+        path: Option<PathBuf>,
+        /// Which game, when the folder cannot say (a bare BepInEx folder).
+        #[arg(long)]
+        game: Option<String>,
+        /// Name it something other than the other manager's name.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Check a deployment is still intact. This is how you find out a game
     /// patch clobbered your mods.
     Verify { profile: String },
     /// Put changed or missing files back to what the lockfile says.
@@ -279,7 +291,7 @@ enum Command {
     /// Find a mod by name, and where its source code lives.
     ///
     /// Searches Modrinth, which is keyless and publishes each project's source
-    /// repository — the practical way to find the GitHub for a mod you only
+    /// repository: the practical way to find the GitHub for a mod you only
     /// know from a CurseForge page.
     Search {
         /// Words to look for.
@@ -290,7 +302,7 @@ enum Command {
     },
     /// Import or inspect a modpack.
     ///
-    /// A modpack is a profile somebody else assembled — a game version, a
+    /// A modpack is a profile somebody else assembled: a game version, a
     /// loader, a pinned mod list and a tree of config files. Importing one
     /// writes exactly that and stops; the mods are fetched by the next
     /// `modifile update`, through the same verification and trust checks
@@ -302,13 +314,13 @@ enum Command {
     /// Activate a profile and start the game.
     ///
     /// A convenience, not a supervisor. By default this activates, launches,
-    /// and exits — nothing of Modifile's is left running, exactly as if you
+    /// and exits. Nothing of Modifile's is left running, exactly as if you
     /// had started the game from Steam.
     ///
     /// With `--revert-on-exit` it instead waits for the game to close and then
     /// deactivates, so the game is vanilla again afterwards. Killing Modifile
     /// during that wait leaves the mods installed, which is the ordinary
-    /// activated state — there is nothing half-applied to recover from.
+    /// activated state; there is nothing half-applied to recover from.
     Play {
         profile: String,
         /// Which target to start. Defaults to the client.
@@ -348,7 +360,7 @@ enum Command {
     /// Show or change what Modifile is willing to install.
     ///
     /// By default it refuses a mod that ships a compiled file, publishes no
-    /// source anywhere and declares no licence — there is simply nothing to
+    /// source anywhere and declares no licence: there is simply nothing to
     /// check. That is the right default and the wrong one for some libraries:
     /// most Thunderstore mods for Unity games are closed-source binaries, so a
     /// modpack for one of those games is largely unusable until you decide to
@@ -373,7 +385,7 @@ enum PackAction {
     /// Create a profile from a modpack.
     ///
     /// Takes a Modrinth `.mrpack`, a CurseForge pack zip, or a Thunderstore
-    /// package — as a file you downloaded, a link, or an id such as
+    /// package, given as a file you downloaded, a link, or an id such as
     /// `thunderstore:Author-PackName` or `modrinth:some-pack`.
     ///
     /// Modrinth and Thunderstore need no API key. CurseForge needs the one
@@ -610,7 +622,7 @@ fn run() -> Result<()> {
                     "shared" => modifile_core::profile::InstallMode::Shared,
                     other => {
                         return Err(modifile_core::Error::other(format!(
-                            "`{other}` is not an install mode — use `own` or `shared`"
+                            "`{other}` is not an install mode. Use `own` or `shared`"
                         )))
                     }
                 };
@@ -634,7 +646,7 @@ fn run() -> Result<()> {
                     && !allowed.iter().any(|l| l.eq_ignore_ascii_case(loader))
                 {
                     return Err(modifile_core::Error::other(format!(
-                        "`{loader}` is not a loader for {} — options: {}",
+                        "`{loader}` is not a loader for {}. Options: {}",
                         pack.pack.game.name,
                         allowed.join(", ")
                     )));
@@ -691,6 +703,9 @@ fn run() -> Result<()> {
         } => cmd_export(&engine, &profile, out, !no_configs, note),
         Command::Import { file, name, latest } => {
             cmd_import(&engine, &file, name.as_deref(), !latest)
+        }
+        Command::Migrate { path, game, name } => {
+            runtime.block_on(cmd_migrate(&engine, path.as_deref(), game.as_deref(), name.as_deref()))
         }
         Command::Activate {
             profile,
@@ -799,7 +814,7 @@ fn cmd_export(
     let bundle = engine.export_mfpack(pack, &profile, include_configs, note, &path)?;
 
     println!(
-        "Wrote {} — {} mod(s), {} config file(s).",
+        "Wrote {}: {} mod(s), {} config file(s).",
         path.display(),
         bundle.mod_count(),
         bundle.config_count()
@@ -888,11 +903,11 @@ fn cmd_play(
     }
 
     let method = engine.play(pack, &profile, &chosen, &root)?;
-    println!("Starting {} — {}.", chosen.name, method.describe());
+    println!("Starting {}: {}.", chosen.name, method.describe());
     println!();
     println!(
         "`{name}` has its own folder and the game was pointed at it for this run. Your 
-         {} install was not modified, so there is nothing to undo when you quit — and 
+         {} install was not modified, so there is nothing to undo when you quit, and
          nothing to lose if the machine loses power mid-session.",
         pack.pack.game.name
     );
@@ -1044,7 +1059,7 @@ fn cmd_trust(engine: &mut Engine, allow_no_source: Option<bool>) -> Result<()> {
     if allowed {
         println!(
             "  A compiled file with no published source and no licence cannot be checked \
-             by anyone — not by Modifile, not by you. You have accepted that."
+             by anyone: not by Modifile, not by you. You have accepted that."
         );
         println!("  Turn it back off with `modifile trust --allow-no-source false`.");
     } else {
@@ -1090,7 +1105,7 @@ fn print_pack_report(report: &modifile_core::engine::ModpackReport) {
 
     if let Some(trust) = &report.trust {
         println!(
-            "  the pack's own files are {} — {}",
+            "  the pack's own files are {}. {}",
             trust.level.label(),
             trust.level.explain()
         );
@@ -1137,6 +1152,53 @@ async fn cmd_pack_add(
     println!();
     println!("Next: `modifile update {}` to download the mods,", report.profile);
     println!("then  `modifile activate {}` to put them in the game.", report.profile);
+    Ok(())
+}
+
+async fn cmd_migrate(engine: &Engine, path: Option<&std::path::Path>, game: Option<&str>, name: Option<&str>) -> Result<()> {
+    let Some(path) = path else {
+        let found = engine.find_other_profiles();
+        if found.is_empty() {
+            println!("No profiles from other mod managers found in their usual places.");
+            println!("Point at one with `modifile migrate <folder>`.");
+        }
+        for f in found {
+            println!(
+                "{:<26} {:<24} {:>4} mods  {}  {}",
+                f.app,
+                f.name,
+                f.mods,
+                f.game.or(f.game_label.map(|l| format!("{l} (no game pack)"))).unwrap_or_else(|| "?".into()),
+                f.path.display()
+            );
+        }
+        return Ok(());
+    };
+    let found = engine.inspect_other_profile(path)?;
+    println!("{}: {} ({} mods)", found.app, found.name, found.mods);
+    let reporter: modifile_core::engine::Reporter = Arc::new(|event: Event| {
+        if let Event::Pack { stage, detail } = event {
+            println!("  {stage}: {detail}");
+        }
+    });
+    let report = engine.migrate_profile(path, game, name, Some(reporter)).await?;
+    println!("Created `{}` for {}: {} mod(s).", report.profile, report.game, report.mods);
+    if report.own_files > 0 {
+        println!("  {} file(s) no index knows came as the profile's own files", report.own_files);
+    }
+    if report.settings > 0 {
+        println!("  {} settings file(s) came with it", report.settings);
+    }
+    if report.disabled > 0 {
+        println!("  {} mod(s) were switched off there and are switched off here", report.disabled);
+    }
+    for (what, why) in &report.skipped {
+        println!("  skipped {what}: {why}");
+    }
+    for note in &report.notes {
+        println!("  note: {note}");
+    }
+    println!("Run `modifile sync {}` to download it.", report.profile);
     Ok(())
 }
 
@@ -1202,7 +1264,7 @@ fn cmd_import(
         .map(|p| p.pack.game.name.clone())
         .unwrap_or_else(|| bundle.game.clone());
 
-    println!("{} — {game}", bundle.name);
+    println!("{} ({game})", bundle.name);
     if !bundle.description.is_empty() {
         println!("  {}", bundle.description);
     }
@@ -1224,7 +1286,7 @@ fn cmd_import(
         // Update checks on this profile will report nothing to do, forever,
         // and that is correct. Saying so now is cheaper than the alternative.
         println!(
-            "Every mod is held at the exporter's version, so `update` will not move them —\n\
+            "Every mod is held at the exporter's version, so `update` will not move them;\n\
              it downloads those versions and names any that newer releases have passed.\n\
              Release one with `modifile hold {created} <mod> --latest`."
         );
@@ -1265,7 +1327,7 @@ fn cmd_config(engine: &Engine, action: ConfigAction) -> Result<()> {
         } => {
             if !yes {
                 return Err(modifile_core::Error::other(
-                    "this discards your edited configs — pass --yes to confirm",
+                    "this discards your edited configs; pass --yes to confirm",
                 ));
             }
             let loaded = load_profile(engine, &profile)?;
@@ -1350,7 +1412,7 @@ fn resolve(engine: &Engine, spec: &str) -> Result<ProfileId> {
         // A missing profile is the common case and deserves the better message.
         if matches!(e, modifile_core::Error::NotFound(_)) {
             modifile_core::Error::NotFound(format!(
-                "profile `{spec}` — create it with `modifile new {spec} --game <id>`"
+                "profile `{spec}` (create it with `modifile new {spec} --game <id>`)"
             ))
         } else {
             e
@@ -1391,7 +1453,7 @@ fn cmd_auth(
             println!("Direct CurseForge downloads: ON (the default).");
             println!(
                 "Files whose authors disabled third-party downloads are fetched from the \
-                 CDN. If Overwolf objects, the key you obtained is what gets revoked — and \
+                 CDN. If Overwolf objects, the key you obtained is what gets revoked, and \
                  that also costs you search and update checks."
             );
         } else {
@@ -1407,7 +1469,7 @@ fn cmd_auth(
             if curseforge {
                 eprintln!(
                     "Paste your CurseForge API key (get one at \
-                     https://console.curseforge.com/ — it is issued to you personally):"
+                     https://console.curseforge.com/; it is issued to you personally):"
                 );
             } else {
                 eprintln!("Paste a GitHub token (it is only used for read-only API calls):");
@@ -1428,7 +1490,7 @@ fn cmd_auth(
             token.as_bytes(),
         )?;
         println!("CurseForge key saved. Mods whose authors disabled third-party downloads");
-        println!("will still be unavailable — that is their setting, not a key problem.");
+        println!("will still be unavailable. That is their setting, not a key problem.");
     } else {
         modifile_core::paths::write_atomic(&paths.token_file(), token.as_bytes())?;
         println!("Token saved. API budget is now 5000 requests/hour and revalidations are free.");
@@ -1452,7 +1514,7 @@ fn cmd_games(engine: &Engine) -> Result<()> {
                 .or_else(|| pack.detect(target).into_iter().next());
             let location = match &found {
                 Some(p) => p.display().to_string(),
-                None => "not found — set one with `modifile root`".to_string(),
+                None => "not found (set one with `modifile root`)".to_string(),
             };
             println!(
                 "  {:<14} {:<7} {}",
@@ -1465,7 +1527,7 @@ fn cmd_games(engine: &Engine) -> Result<()> {
                 .and_then(|root| modifile_core::Engine::running(target, root))
             {
                 println!(
-                    "  {:<14} {:<7} RUNNING: {running} — mod changes are blocked",
+                    "  {:<14} {:<7} RUNNING: {running} (mod changes are blocked)",
                     "", ""
                 );
             }
@@ -1477,7 +1539,7 @@ fn cmd_games(engine: &Engine) -> Result<()> {
 fn cmd_new(engine: &Engine, name: &str, game: &str, targets: Vec<String>) -> Result<()> {
     if engine.pack(game).is_none() {
         return Err(modifile_core::Error::NotFound(format!(
-            "game pack `{game}` — see `modifile games`"
+            "game pack `{game}` (see `modifile games`)"
         )));
     }
     // Only within this game: another game may well have a `main` too, and
@@ -1546,7 +1608,7 @@ fn cmd_show(engine: &Engine, name: &str) -> Result<()> {
     let pack = engine.pack_for(&profile)?;
     let lock = Lock::load(&engine.paths.lock_file(&profile.id()))?;
 
-    println!("{} — {}", profile.name, pack.pack.game.name);
+    println!("{} ({})", profile.name, pack.pack.game.name);
     println!();
 
     for (target, root) in engine.targets(pack, &profile) {
@@ -1561,7 +1623,7 @@ fn cmd_show(engine: &Engine, name: &str) -> Result<()> {
                 m.mode.map(LinkMode::label).unwrap_or("?")
             ),
         };
-        println!("  [{}] {} — {}", target.kind.label(), target.name, state);
+        println!("  [{}] {}: {}", target.kind.label(), target.name, state);
         if let Some(root) = root {
             println!("       {}", root.display());
         }
@@ -1569,7 +1631,7 @@ fn cmd_show(engine: &Engine, name: &str) -> Result<()> {
 
     println!();
     if profile.mods.is_empty() {
-        println!("  no mods — add one with `modifile add {name} owner/repo`");
+        println!("  no mods. Add one with `modifile add {name} owner/repo`");
         return Ok(());
     }
     for entry in &profile.mods {
@@ -1737,7 +1799,7 @@ fn server_target(pack: &modifile_core::CompiledPack) -> Result<String> {
         .map(|t| t.id.clone())
         .ok_or_else(|| {
             modifile_core::Error::other(format!(
-                "Modifile cannot build a {} server — its pack has no standalone server target",
+                "Modifile cannot build a {} server: its pack has no standalone server target",
                 pack.pack.game.name
             ))
         })
@@ -1801,7 +1863,7 @@ async fn cmd_server(engine: &Engine, action: ServerAction) -> Result<()> {
                 .site(pack, &loaded, &server_target(pack)?)
                 .ok_or_else(|| {
                     modifile_core::Error::other(format!(
-                        "`{profile}` has no server yet — `modifile server setup {profile} --dir <folder>`"
+                        "`{profile}` has no server yet. Run `modifile server setup {profile} --dir <folder>`"
                     ))
                 })?;
             let lock = Lock::load(&engine.paths.lock_file(&loaded.id()))?;
@@ -1925,7 +1987,7 @@ async fn cmd_versions(engine: &Engine, name: &str, id: &str) -> Result<()> {
                 if version.prerelease { " prerelease" } else { "" }
             ),
             None => println!(
-                "{mark} {:<20} {date}  — nothing this game can install",
+                "{mark} {:<20} {date}  (nothing this game can install)",
                 version.tag
             ),
         }
@@ -2049,7 +2111,7 @@ async fn cmd_loader(
                 println!("{}: {} is not installed.", target.name, def.name)
             }
             LoaderState::Manual { page } => println!(
-                "{}: {} has to be installed with its own installer — {page}",
+                "{}: {} has to be installed with its own installer: {page}",
                 target.name, def.name
             ),
         }
@@ -2115,7 +2177,7 @@ fn cmd_add_file(
         println!("  note: {note}");
     }
     println!("Run `modifile activate {name}` to install it.");
-    println!("It will not update on its own — re-run this with a newer file.");
+    println!("It will not update on its own; re-run this with a newer file.");
     Ok(())
 }
 
@@ -2247,7 +2309,7 @@ async fn cmd_sync(engine: &Engine, name: &str) -> Result<()> {
 
     if !waiting.is_empty() {
         println!();
-        println!("Not built for your version yet — kept in the profile, skipped on activate:");
+        println!("Not built for your version yet (kept in the profile, skipped on activate):");
         for issue in &waiting {
             println!("  {}", issue.id);
         }
@@ -2269,7 +2331,7 @@ async fn cmd_sync(engine: &Engine, name: &str) -> Result<()> {
         .collect();
     if !held.is_empty() {
         println!();
-        println!("Held at a chosen version — newer releases exist and were not taken:");
+        println!("Held at a chosen version (newer releases exist and were not taken):");
         for entry in &held {
             println!(
                 "  {} {} -> {} available",
@@ -2301,7 +2363,7 @@ async fn cmd_sync(engine: &Engine, name: &str) -> Result<()> {
                 }
                 None => {
                     println!(
-                        "{} {} is out (you have {have}). Not updated — everyone you play \
+                        "{} {} is out (you have {have}). Not updated: everyone you play \
                          with should be on the same build.",
                         found.name, found.newest
                     );
@@ -2377,8 +2439,23 @@ fn cmd_deploy(
     let lock = Lock::load(&engine.paths.lock_file(&profile.id()))?;
     if lock.mods.is_empty() && !profile.mods.is_empty() {
         return Err(modifile_core::Error::other(format!(
-            "`{name}` has no lockfile — run `modifile update {name}` first"
+            "`{name}` has no lockfile. Run `modifile update {name}` first"
         )));
+    }
+
+    // Online games the publisher polices: say so every time, since a command
+    // line has nowhere to remember that it already asked.
+    if pack.pack.online.warns() {
+        let online = &pack.pack.online;
+        eprintln!(
+            "warning: {} is played online{}. Some mods can get your account banned, and Modifile \
+             cannot tell which.",
+            pack.pack.game.name,
+            online.anti_cheat.as_deref().map(|a| format!(" and watched by {a}")).unwrap_or_default()
+        );
+        if !online.note.trim().is_empty() {
+            eprintln!("  {}", online.note.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
     }
 
     let mut deployed_any = false;
@@ -2427,6 +2504,12 @@ fn cmd_deploy(
         if report.removed > 0 {
             println!("  {} file(s) from the previous profile removed", report.removed);
         }
+        if report.recognised > 0 {
+            println!(
+                "  {} file(s) were already there, identical to the mod's, and are now tracked as `{}`'s",
+                report.recognised, profile.name
+            );
+        }
         if report.adopted > 0 {
             println!(
                 "  {} settings file(s) already in the game folder now belong to `{}`",
@@ -2455,7 +2538,7 @@ fn cmd_deploy(
 
     if deployed_any {
         println!();
-        println!("Done. Launch the game normally — nothing needs to stay running.");
+        println!("Done. Launch the game normally; nothing needs to stay running.");
     }
     Ok(())
 }
@@ -2506,7 +2589,7 @@ fn cmd_undeploy(
         println!();
         println!(
             "{} file(s) were LEFT IN THE GAME because they no longer match what was \
-             installed — something replaced them since:",
+             installed. Something replaced them since:",
             report.skipped.len()
         );
         for (path, _) in &report.skipped {
@@ -2684,7 +2767,7 @@ fn cmd_packs(paths: &Paths, refresh: bool) -> Result<()> {
             PackState::Current => "current",
             PackState::Missing => "not installed",
             PackState::Outdated => "out of date (updates automatically)",
-            PackState::Edited => "OUT OF DATE — kept because it may be your edit",
+            PackState::Edited => "OUT OF DATE (kept because it may be your edit)",
         };
         println!("{name:<24} {label}");
     }
@@ -2760,7 +2843,7 @@ async fn cmd_search(engine: &Engine, query: &str, profile: Option<&str>) -> Resu
 
     println!(
         "Add one with: modifile add <profile> <id>\n\
-         `[not downloadable]` means the project publishes nothing this can install — on \
+         `[not downloadable]` means the project publishes nothing this can install. On \
          CurseForge that is the author switching off third-party downloads, so it has to \
          be fetched by hand."
     );
@@ -2802,7 +2885,7 @@ fn cmd_storage(engine: &Engine, clean: bool) -> Result<()> {
     let orphans = report.orphans().count();
     println!();
     if orphans == 0 {
-        println!("Nothing to clean up — every download is wanted by some profile.");
+        println!("Nothing to clean up: every download is wanted by some profile.");
     } else if clean {
         let (removed, freed) = engine.gc()?;
         println!("Removed {removed} unused download(s), freeing {}.", format_bytes(freed));

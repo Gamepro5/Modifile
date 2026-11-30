@@ -7,6 +7,7 @@
 
 pub mod curseforge;
 pub mod forge;
+pub mod gamebanana;
 pub mod github;
 pub mod modrinth;
 pub mod thunderstore;
@@ -32,6 +33,9 @@ pub enum SourceKind {
     /// Lethal Company, Risk of Rain 2, R.E.P.O. Its packages address each
     /// other by exact version, which is also how its modpacks are built.
     Thunderstore,
+    /// GameBanana. Keyless; the home of mods for Source games (Team Fortress
+    /// 2, Half-Life 2, Garry's Mod) and many others. Mods are numbered.
+    GameBanana,
     /// A file the user supplied themselves. The escape hatch for mods no API
     /// will hand over — CurseForge projects whose authors disabled third-party
     /// downloads, private betas, your own local build.
@@ -47,6 +51,7 @@ impl SourceKind {
             SourceKind::Modrinth => "modrinth",
             SourceKind::CurseForge => "curseforge",
             SourceKind::Thunderstore => "thunderstore",
+            SourceKind::GameBanana => "gamebanana",
             SourceKind::Local => "local",
         }
     }
@@ -59,6 +64,7 @@ impl SourceKind {
             SourceKind::Modrinth => "Modrinth",
             SourceKind::CurseForge => "CurseForge",
             SourceKind::Thunderstore => "Thunderstore",
+            SourceKind::GameBanana => "GameBanana",
             SourceKind::Local => "your file",
         }
     }
@@ -194,6 +200,7 @@ impl ModId {
             SourceKind::Thunderstore => {
                 format!("https://thunderstore.io/package/{}/{}/", self.owner, self.repo)
             }
+            SourceKind::GameBanana => format!("https://gamebanana.com/mods/{}", self.repo),
             SourceKind::Local => String::new(),
         }
     }
@@ -213,7 +220,7 @@ fn parse_forge(kind: SourceKind, body: &str, original: &str) -> Result<ModId> {
             rest[rest.len() - 1],
         )),
         _ => Err(Error::other(format!(
-            "`{original}` is not a {} id — expected `owner/repo` or `host/owner/repo`",
+            "`{original}` is not a {} id; expected `owner/repo` or `host/owner/repo`",
             kind.label()
         ))),
     }
@@ -286,6 +293,15 @@ impl FromStr for ModId {
                 });
             }
         }
+        if let Some(rest) = bare.strip_prefix("gamebanana.com/") {
+            // gamebanana.com/mods/<number>, with or without a trailing slug.
+            let parts: Vec<&str> = rest.split(['/', '?', '#']).filter(|p| !p.is_empty()).collect();
+            if let ["mods", n, ..] = parts.as_slice() {
+                if n.chars().all(|c| c.is_ascii_digit()) {
+                    return Ok(ModId::project(SourceKind::GameBanana, *n));
+                }
+            }
+        }
         if let Some(rest) = bare.strip_prefix("curseforge.com/") {
             // curseforge.com/minecraft/mc-mods/<slug>
             if let Some(slug) = rest.split('/').filter(|p| !p.is_empty()).next_back() {
@@ -303,7 +319,7 @@ impl FromStr for ModId {
                     match (parts.next(), parts.next()) {
                         (Some(owner), Some(repo)) => Ok(ModId::github(owner, repo)),
                         _ => Err(Error::other(format!(
-                            "`{s}` is not a GitHub id — expected `github:owner/repo`"
+                            "`{s}` is not a GitHub id; expected `github:owner/repo`"
                         ))),
                     }
                 }
@@ -319,6 +335,7 @@ impl FromStr for ModId {
                 "local" => Ok(ModId::project(SourceKind::Local, rest)),
                 "modrinth" | "mr" => Ok(ModId::project(SourceKind::Modrinth, rest)),
                 "curseforge" | "cf" => Ok(ModId::project(SourceKind::CurseForge, rest)),
+                "gamebanana" | "gb" => Ok(ModId::project(SourceKind::GameBanana, rest)),
                 // Thunderstore addresses a package as namespace/name. Its own
                 // `Namespace-Name-Version` spelling is a *dependency* string
                 // and carries a version, so it is parsed where versions mean
@@ -333,14 +350,14 @@ impl FromStr for ModId {
                             host: None,
                         }),
                         _ => Err(Error::other(format!(
-                            "`{s}` is not a Thunderstore id — expected \
+                            "`{s}` is not a Thunderstore id; expected \
                              `thunderstore:Namespace/PackageName`"
                         ))),
                     }
                 }
                 other => Err(Error::other(format!(
-                    "unknown mod source `{other}` — supported: github, gitlab, gitea, \
-                     codeberg, modrinth, curseforge, thunderstore"
+                    "unknown mod source `{other}`. Supported: github, gitlab, gitea, \
+                     codeberg, modrinth, curseforge, thunderstore, gamebanana"
                 ))),
             };
         }
@@ -349,7 +366,7 @@ impl FromStr for ModId {
         let mut parts = s.split('/').filter(|p| !p.is_empty());
         let (Some(owner), Some(repo)) = (parts.next(), parts.next()) else {
             return Err(Error::other(format!(
-                "`{s}` is not a mod id — paste a GitHub, Modrinth or CurseForge link, \
+                "`{s}` is not a mod id. Paste a GitHub, Modrinth or CurseForge link, \
                  or use `owner/repo`"
             )));
         };
@@ -563,6 +580,9 @@ impl SearchHit {
         };
         if self.id.kind.is_forge() {
             format!("{rounded} stars")
+        } else if self.id.kind == SourceKind::GameBanana {
+            // GameBanana's search results carry likes, not downloads.
+            format!("{rounded} likes")
         } else {
             format!("{rounded} downloads")
         }

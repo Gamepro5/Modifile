@@ -205,6 +205,13 @@ impl Paths {
         self.home.join("text-scale")
     }
 
+    /// Which games the user pinned to the side bar, or took off it. Games
+    /// they never chose either way follow the default (found on this PC, or
+    /// has profiles).
+    pub fn sidebar_file(&self) -> PathBuf {
+        self.home.join("sidebar.json")
+    }
+
     pub fn http_cache(&self) -> PathBuf {
         self.cache.join("http")
     }
@@ -265,6 +272,21 @@ mod tests {
             Some("a/ok/b")
         );
         assert!(expand_env("a/${MODIFILE_NOT_SET_XYZZY}/b").is_none());
+    }
+}
+
+/// A path in the platform's own spelling. Windows takes `F:/Games/WoW` and
+/// `F:\Games\WoW` alike, but showing one folder both ways — or half and half,
+/// as a pack's `${ProgramFiles}/World of Warcraft` guess expands to — looks
+/// like two different places. So on Windows every `/` becomes `\`.
+pub fn tidy(path: impl Into<PathBuf>) -> PathBuf {
+    let path = path.into();
+    if !cfg!(windows) {
+        return path;
+    }
+    match path.to_str() {
+        Some(s) if s.contains('/') => PathBuf::from(s.replace('/', "\\")),
+        _ => path,
     }
 }
 

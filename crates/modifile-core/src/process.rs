@@ -22,7 +22,7 @@ pub struct RunningGame {
 
 impl std::fmt::Display for RunningGame {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} (pid {}) — {}", self.name, self.pid, self.reason)
+        write!(f, "{} (pid {}), {}", self.name, self.pid, self.reason)
     }
 }
 

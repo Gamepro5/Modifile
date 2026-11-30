@@ -79,6 +79,9 @@ pub struct WireMod {
     pub authors: Vec<WireAuthor>,
     #[serde(default)]
     pub class_id: Option<u32>,
+    /// CurseForge's project status: 4 approved, 7 inactive, 8 abandoned, …
+    #[serde(default)]
+    pub status: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -570,7 +573,7 @@ impl CurseForge {
             return Err(Error::other(format!(
                 "this mod's author has disabled third-party downloads on CurseForge, so its \
                  API hands out no file. Download it from {} in a browser, then run \
-                 `modifile add-file <profile> <the-downloaded-file> --id {id}` — Modifile \
+                 `modifile add-file <profile> <the-downloaded-file> --id {id}`. Modifile \
                  manages it normally from then on, only updates stay manual.",
                 id.web_url()
             )));
@@ -663,7 +666,10 @@ impl CurseForge {
             // CurseForge does not publish an SPDX licence through the API, so
             // there is nothing honest to report here.
             license: None,
-            archived: !data.allow_mod_distribution,
+            // The distribution switch says nothing about whether a project is
+            // maintained — plenty of active addons have it off — so only
+            // CurseForge's own inactive and abandoned states count.
+            archived: matches!(data.status, 7 | 8),
             stars: data.download_count,
             source_url: data
                 .links

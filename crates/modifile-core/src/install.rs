@@ -269,7 +269,7 @@ impl Engine {
             .clone();
         if mode == InstallMode::Own && !pack.can_own(&target_def) {
             return Err(Error::other(format!(
-                "{} cannot be given a folder of its own — the game only reads mods from its \
+                "{} cannot be given a folder of its own: the game only reads mods from its \
                  install folder",
                 target_def.name
             )));
@@ -472,7 +472,7 @@ impl Engine {
     fn game_version_of(profile: &Profile) -> Result<&str> {
         profile.game_version.as_deref().ok_or_else(|| {
             Error::other(format!(
-                "`{}` has no game version yet — choose one first",
+                "`{}` has no game version yet. Choose one first",
                 profile.name
             ))
         })

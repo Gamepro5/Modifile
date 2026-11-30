@@ -25,7 +25,12 @@ impl GlobalRoots {
             return Ok(Self::default());
         }
         let raw = std::fs::read(path).ctx(format!("reading {}", path.display()))?;
-        Ok(serde_json::from_slice(&raw).unwrap_or_default())
+        let mut roots: Self = serde_json::from_slice(&raw).unwrap_or_default();
+        // Folders saved before paths were tidied, or typed with `/`.
+        for dir in roots.games.values_mut().flat_map(|t| t.values_mut()) {
+            *dir = crate::paths::tidy(std::mem::take(dir));
+        }
+        Ok(roots)
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -40,7 +45,7 @@ impl GlobalRoots {
         self.games
             .entry(game.to_string())
             .or_default()
-            .insert(target.to_string(), path);
+            .insert(target.to_string(), crate::paths::tidy(path));
     }
 
     pub fn clear(&mut self, game: &str, target: &str) {
@@ -70,5 +75,26 @@ mod tests {
 
         roots.clear("valheim", "server");
         assert!(roots.get("valheim", "server").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_is_always_written_one_way() {
+        let mut roots = GlobalRoots::default();
+        roots.set("wow", "client", PathBuf::from("F:/World of Warcraft/_retail_"));
+        assert_eq!(roots.get("wow", "client"), Some(&PathBuf::from(r"F:\World of Warcraft\_retail_")));
+
+        // And one saved the other way comes back tidied.
+        let dir = std::env::temp_dir().join(format!("modifile-roots-{}", crate::paths::now_millis()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("roots.json");
+        std::fs::write(&file, r#"{ "games": { "wow": { "client": "F:/World of Warcraft/_retail_" } } }"#).unwrap();
+        let loaded = GlobalRoots::load(&file).unwrap();
+        assert_eq!(loaded.get("wow", "client").unwrap().display().to_string(), r"F:\World of Warcraft\_retail_");
+
+        // Either way it is the same folder to Rust, so nothing that compares
+        // paths was ever confused by it — only what was shown.
+        assert_eq!(Path::new("F:/World of Warcraft/_retail_"), Path::new(r"F:\World of Warcraft\_retail_"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

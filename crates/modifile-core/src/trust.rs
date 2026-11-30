@@ -52,7 +52,7 @@ impl TrustLevel {
             TrustLevel::Unchecked => {
                 "You are trusting the author: this mod installs a compiled file. \
                  The source code is public, but nothing proves the file matches \
-                 it — the author built it on their own machine and uploaded it."
+                 it: the author built it on their own machine and uploaded it."
             }
             TrustLevel::Blocked => {
                 "Nothing to check: this mod installs a compiled file, publishes no \
@@ -148,7 +148,7 @@ pub fn assess(
     }
     let source_url = repo.and_then(|r| r.source_url.clone());
     if license.is_none() && source_url.is_some() {
-        notes.push("no declared licence — the code is public but the terms are not".to_string());
+        notes.push("no declared licence: the code is public but the terms are not".to_string());
     }
 
     let level = if attested {
@@ -234,6 +234,8 @@ mod tests {
             launch: Default::default(),
             search: Default::default(),
             running: Default::default(),
+            online: Default::default(),
+            game_owned: Vec::new(),
             install: vec![],
             readable_extensions: vec!["lua".into(), "toc".into()],
             executable_extensions: vec!["dll".into(), "jar".into()],

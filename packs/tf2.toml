@@ -1,0 +1,134 @@
+schema = 1
+
+# Valve's own files in the custom folder: the readme it ships, and the folder
+# Workshop items go into. Never offered to adopt or move out.
+game_owned = ["tf/custom/readme.txt", "tf/custom/workshop", "tf/custom/workshop/**"]
+
+# HUD files are text (.res, .vdf), so a HUD reads as source you can check.
+readable_extensions = [
+  "txt", "cfg", "res", "vdf", "vmt", "nut", "json", "md", "ini", "lua",
+]
+
+[game]
+id = "tf2"
+name = "Team Fortress 2"
+description = """
+HUDs, hitsounds, skins, animations and maps, installed into tf/custom where the
+game loads them from. Most mods come from GameBanana.
+TF2 is online and Valve's anti-cheat (VAC) watches its official servers.
+Modifile cannot tell which mods VAC allows, so read the warning on this page."""
+maintainers = ["bundled"]
+
+# The warning shown on the game's page and once before the first activation.
+# Modifile has no way to know what VAC or a community server will flag; only
+# Valve does. What is said here is what is publicly known, not a promise.
+[online]
+anti_cheat = "VAC"
+note = """
+Valve's servers allow custom HUDs, hitsounds, killsounds and most cosmetic
+skins, though casual matchmaking blocks many custom models and sounds (sv_pure).
+Anything that changes how the game plays, injects code, or gives an advantage
+can get your account a permanent VAC ban, and community servers set their own
+rules. Modifile installs files; it cannot judge them. Only use mods you trust."""
+
+# TF2 reads tf/custom once at startup and holds .vpk files open while it runs.
+[running]
+allow_changes = false
+note = "Close Team Fortress 2 first: it reads its custom folder only when it starts."
+
+[search]
+gamebanana_game_id = 297
+# HUDs are often developed on GitHub and released there too.
+github_topics = ["tf2-hud", "tf2hud"]
+
+[paths]
+custom = "tf/custom"
+maps = "tf/maps"
+
+[assets]
+prefer = ["*.zip", "*.7z", "*.rar"]
+accept = ["*.vpk", "*.bsp"]
+reject = ["*.exe", "*.msi", "*.bat", "*.cmd", "*.scr"]
+unpack = ["*.zip", "*.7z", "*.rar"]
+
+# GameBanana archives come in every shape, so the rules below go from the most
+# specific layout to the loosest. The first rule that matches a file wins.
+# Note that `*` matches across folders too, so the rules for loose files at
+# the top of the archive come after `*/**`, which has claimed everything in
+# a folder by then.
+
+# Packed as the whole path from the game folder: tf/custom/<mod>/…
+[[install]]
+match = "**/tf/custom/**"
+into = "custom"
+strip = "tf/custom/"
+
+# Packed from the custom folder: custom/<mod>/…
+[[install]]
+match = "custom/**"
+into = "custom"
+strip = "custom/"
+
+[[install]]
+match = "*/custom/**"
+into = "custom"
+strip = "custom/"
+
+# A .vpk is a whole mod in one file, and sits straight in custom/.
+[[install]]
+match = "**/*.vpk"
+into = "custom"
+flatten = true
+
+# The folder's contents loose at the top of the archive (materials/, sound/,
+# info.vdf …). TF2 only reads them inside a folder of their own, so Modifile
+# makes one, named after the download.
+[[install]]
+match = "{materials,models,sound,scripts,resource,particles,maps,cfg,expressions,scenes,media}/**"
+into = "custom"
+wrap = true
+
+# The mod's folder wrapped in another one (`Pack name/Mod name/materials/…`):
+# the inner folder is the one TF2 loads, so the outer one is dropped.
+[[install]]
+match = "*/*/{materials,models,sound,scripts,resource,particles,maps,cfg,expressions,scenes,media}/**"
+into = "custom"
+strip_components = 1
+
+# Any other folder at the top of the archive is the mod's folder.
+[[install]]
+match = "*/**"
+into = "custom"
+
+# Only files at the very top of the archive are left. A HUD's info.vdf goes
+# with its loose folders above.
+[[install]]
+match = "*.{vdf,res}"
+into = "custom"
+wrap = true
+
+# A map on its own.
+[[install]]
+match = "*.bsp"
+into = "maps"
+flatten = true
+
+# Anything else at the top (readmes, links, preview pictures) is for reading,
+# not for the game, and matches no rule, so it is not installed.
+
+[[targets]]
+id = "client"
+name = "Team Fortress 2"
+kind = "client"
+markers = ["tf/gameinfo.txt"]
+processes = ["tf_win64.exe", "tf.exe", "hl2.exe", "tf_linux64", "hl2_linux"]
+candidates = [
+  "${ProgramFiles(x86)}/Steam/steamapps/common/Team Fortress 2",
+  "${ProgramFiles}/Steam/steamapps/common/Team Fortress 2",
+  "${HOME}/.steam/steam/steamapps/common/Team Fortress 2",
+  "${HOME}/.local/share/Steam/steamapps/common/Team Fortress 2",
+]
+
+[targets.steam]
+app_id = 440
+dir = "Team Fortress 2"

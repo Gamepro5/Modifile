@@ -4,7 +4,7 @@ schema = 1
 id = "wow-classic"
 name = "WoW Classic (progression)"
 description = """
-Progression Classic — the realms that advance through expansions. Separate from
+Progression Classic: the realms that advance through expansions. Separate from
 Retail and Classic Era because its addons target that expansion's API.
 When it rolls over to the next expansion, change `flavor` below and add the
 retired one to the other packs' asset_reject lists. That is a text edit, not a

@@ -123,7 +123,7 @@ impl Forge {
     fn host(id: &ModId) -> Result<&str> {
         id.host().ok_or_else(|| {
             Error::other(format!(
-                "{id} does not say which server it is on — use \
+                "{id} does not say which server it is on. Use \
                  `{}:host/owner/repo`",
                 id.kind.prefix()
             ))

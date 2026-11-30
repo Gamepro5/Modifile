@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, bytes, type ModRow, type ProfileView, type Summary, type SyncResult, type VersionRow } from "./api";
-  import { run, toast, openLink, contextMenu, copyText, type Progress } from "./state.svelte";
+  import { run, toast, openLink, contextMenu, copyText, openImages, type Progress } from "./state.svelte";
   import ProgressBar from "./ProgressBar.svelte";
   import Icon from "./Icon.svelte";
   import Thumb from "./Thumb.svelte";
@@ -100,7 +100,7 @@
     if (focus && ids.includes(focus)) focus = null;
     onchange();
     if (orphans && orphans.length) {
-      toast("info", `${orphans.length} librar${orphans.length === 1 ? "y is" : "ies are"} no longer needed by anything — filter by Libraries to remove them.`);
+      toast("info", `${orphans.length} librar${orphans.length === 1 ? "y is" : "ies are"} no longer needed by anything. Filter by Libraries to remove them.`);
     }
   }
   /// Right-click on a mod. With several selected and this one among them,
@@ -153,7 +153,7 @@
     await run("mods-edit", "Choosing version", () => api.setPin(view.game, view.name, id, version));
     onchange();
     if (version) {
-      toast("good", `Held at ${version} — downloading it now.`);
+      toast("good", `Held at ${version}. Downloading it now.`);
       ondownload();
     } else {
       toast("good", "Will follow the newest build from the next Check for updates.");
@@ -220,7 +220,7 @@
           <Icon name="download" />
           <span class="grow">
             <b>{view.missing} mod{view.missing === 1 ? " is" : "s are"} in the profile but not downloaded yet</b>
-            <span class="muted"> — {view.missing === 1 ? "it isn't" : "they aren't"} installed or playable until then.</span>
+            <span class="muted">. {view.missing === 1 ? "It isn't" : "They aren't"} installed or playable until then.</span>
           </span>
           <button class="primary small" onclick={ondownload}>Download now</button>
         {/if}
@@ -320,7 +320,10 @@
     {#if current}
       {@const s = summaries[current.id]}
       <div class="row" style="align-items:flex-start">
-        <Thumb src={s?.icon_url} label={title(current)} size={70} radius={13} />
+        <button class="iconbtn" title={s?.icon_url ? "Click to enlarge" : undefined} disabled={!s?.icon_url}
+          onclick={() => s?.icon_url && openImages([s.icon_url])}>
+          <Thumb src={s?.icon_url} label={title(current)} size={70} radius={13} />
+        </button>
         <div class="col grow" style="gap:5px">
           <h2 class="ellipsis">{title(current)}</h2>
           <span class="small muted">{current.source} · <code>{current.id}</code></span>
@@ -349,7 +352,7 @@
         {#if current.size}<span>Size</span><span>{bytes(current.size)}</span>{/if}
         <span>Updates</span>
         <span>
-          {#if current.pinned}held at <code>{current.pinned}</code>{#if current.upstream} — <span class="warn">{current.upstream} is out</span>{/if}
+          {#if current.pinned}held at <code>{current.pinned}</code>{#if current.upstream} (<span class="warn">{current.upstream} is out</span>){/if}
           {:else}follows the newest build for {view.game_version ?? "this game"}{/if}
         </span>
         {#if current.trust}<span>Source</span><span title={current.trust_note}>{current.trust}</span>{/if}
@@ -409,6 +412,8 @@
 </div>
 
 <style>
+  .iconbtn { padding: 0; border: none; background: none; flex: none; cursor: zoom-in; }
+  .iconbtn:disabled { cursor: default; opacity: 1; }
   .split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 450px; }
   .list { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
   .toolbar { display: flex; align-items: center; gap: 15px; padding: 15px 20px; flex-wrap: wrap; }

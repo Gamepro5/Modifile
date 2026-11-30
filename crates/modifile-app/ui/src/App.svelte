@@ -4,9 +4,11 @@
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import {
     ui, go, refreshGames, openLink, openMfpack, openMfpackAsNew, updateFromMfpack, toast, dismissToast,
-    startupAppUpdate, installAppUpdate, isBusy, contextMenu, copyText,
+    startupAppUpdate, installAppUpdate, isBusy, contextMenu, copyText, startupTutorial, gameMenu,
   } from "./lib/state.svelte";
   import Modal from "./lib/Modal.svelte";
+  import Tutorial from "./lib/Tutorial.svelte";
+  import Lightbox from "./lib/Lightbox.svelte";
   import ContextMenu from "./lib/ContextMenu.svelte";
   import { api } from "./lib/api";
   import Icon from "./lib/Icon.svelte";
@@ -27,6 +29,7 @@
       if (ui.games.length) api.smokeDone().catch(() => {});
     });
     startupAppUpdate();
+    startupTutorial();
     const removeZoom = installZoom();
     // Web links open in the browser, never inside this window.
     const onClick = (e: MouseEvent) => {
@@ -83,6 +86,9 @@
   const currentGame = $derived(
     ui.route.page === "game" || ui.route.page === "profile" ? ui.route.game : null,
   );
+  // Pinned games, plus the one you are looking at if it is not pinned, so
+  // the rail still shows where you are.
+  const railGames = $derived(ui.games.filter((g) => g.pinned || g.id === currentGame));
   const busyText = $derived(Object.values(ui.busy)[0] ?? null);
   const anyProgress = $derived(Object.values(ui.progress)[0]);
   const lastLine = $derived(ui.log[ui.log.length - 1]);
@@ -94,20 +100,25 @@
       <img src="/logo.png" alt="Modifile" />
     </button>
     <div class="sep"></div>
-    <div class="games scroll">
-      {#each ui.games as game (game.id)}
+    <div class="games scroll" data-tour="rail">
+      {#each railGames as game (game.id)}
         <button
           class="tile"
           class:active={currentGame === game.id}
-          title={game.name}
+          class:visiting={!game.pinned}
+          title={game.pinned ? game.name : `${game.name} (not pinned; right-click to pin)`}
           onclick={() => go({ page: "game", game: game.id })}
+          oncontextmenu={(e) => gameMenu(e, game)}
         >
           <Thumb src={game.logo ?? game.icon} label={game.name} size={55} radius={13} badge={game.badge} contain={!!game.logo} />
           {#if game.profiles.some((p) => p.installed)}<span class="dot"></span>{/if}
         </button>
       {/each}
+      <button class="tile tool more" data-tour="more" title="All supported games: search, pin, or add one" onclick={() => go({ page: "home" })}>
+        <Icon name="plus" size={22} />
+      </button>
     </div>
-    <button class="tile tool" class:active={ui.route.page === "settings"} title="Settings" onclick={() => go({ page: "settings" })}>
+    <button class="tile tool" data-tour="settings" class:active={ui.route.page === "settings"} title="Settings" onclick={() => go({ page: "settings" })}>
       <Icon name="settings" size={25} />
     </button>
   </nav>
@@ -155,10 +166,10 @@
       {:else if ui.appUpdate}
         <button class="small" onclick={installAppUpdate} disabled={isBusy("app-update")}
           title="Downloaded from GitHub and checked against its published SHA-256 before anything is replaced">
-          <Icon name="download" size={16} />{isBusy("app-update") ? "Updating…" : `Modifile ${ui.appUpdate.version} is out — update`}
+          <Icon name="download" size={16} />{isBusy("app-update") ? "Updating…" : `Update to Modifile ${ui.appUpdate.version}`}
         </button>
       {/if}
-      <button class="ghost small" onclick={() => (logOpen = !logOpen)}>
+      <button class="ghost small" data-tour="activity" onclick={() => (logOpen = !logOpen)}>
         <Icon name="activity" size={18} /> Activity {ui.log.length ? `(${ui.log.length})` : ""}
       </button>
     </footer>
@@ -170,6 +181,9 @@
 {/if}
 
 <ContextMenu />
+
+{#if ui.tutorial}<Tutorial />{/if}
+<Lightbox />
 
 {#if ui.mfpackChoice}
   {@const c = ui.mfpackChoice}
@@ -230,6 +244,9 @@
   .tile.home img { width: 55px; height: 55px; border-radius: 13px; }
   .tile.tool { height: 50px; color: var(--muted); }
   .tile.tool.active, .tile.tool:hover { color: var(--text); }
+  .tile.visiting { opacity: 0.6; }
+  .tile.more { height: 45px; width: 55px; border: 2px dashed var(--line-strong); border-radius: 13px; }
+  .tile.more:hover { border-color: var(--accent); }
   .dot {
     position: absolute; right: 3px; bottom: 3px; width: 13px; height: 13px; border-radius: 50%;
     background: var(--good); border: 2px solid var(--rail);
