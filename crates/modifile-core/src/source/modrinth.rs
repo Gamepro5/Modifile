@@ -241,6 +241,8 @@ struct WireHit {
     downloads: u64,
     #[serde(default)]
     license: Option<String>,
+    #[serde(default)]
+    date_modified: Option<String>,
 }
 
 impl Modrinth {
@@ -316,6 +318,8 @@ impl Modrinth {
                 installable: Some(true),
                 icon_url: hit.icon_url.filter(|u| !u.is_empty()),
                 author: hit.author.filter(|a| !a.is_empty()),
+                updated: hit.date_modified.filter(|d| !d.is_empty()),
+                also: Vec::new(),
             });
         }
         Ok(out)

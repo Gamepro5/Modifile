@@ -1220,25 +1220,18 @@ const STORE_LAUNCHER: &str = "Microsoft.4297127D64EC6_8wekyb3d8bbwe!Minecraft";
 /// How to start the Minecraft Launcher on this machine, if it is installed.
 ///
 /// Found by Modifile rather than declared in a pack: a pack may never name a
-/// program, and the launcher lives outside the game folder. The Store launcher
-/// is preferred — it is the one Mojang ships now — then the classic one.
+/// program, and the launcher lives outside the game folder.
+///
+/// The classic launcher (`MinecraftLauncher.exe`) is preferred when both are
+/// installed. The newer Store launcher, the one with the green icon that also
+/// starts Bedrock and Dungeons, crashes when it is started while it is already
+/// open. Pressing Play twice in Modifile does exactly that. The classic
+/// one simply comes to the front. Both read the same `.minecraft`, so the
+/// profile Modifile writes shows up in either.
 pub fn find_launcher() -> Option<crate::launch::LaunchMethod> {
     use crate::launch::LaunchMethod;
     #[cfg(windows)]
     {
-        // Installed Store apps keep a data folder named after their package.
-        let store_installed = std::env::var_os("LOCALAPPDATA").is_some_and(|local| {
-            PathBuf::from(local)
-                .join("Packages")
-                .join("Microsoft.4297127D64EC6_8wekyb3d8bbwe")
-                .is_dir()
-        });
-        if store_installed {
-            return Some(LaunchMethod::StoreApp {
-                aumid: STORE_LAUNCHER.to_string(),
-                name: "the Minecraft Launcher".to_string(),
-            });
-        }
         for var in ["ProgramFiles(x86)", "ProgramFiles"] {
             if let Some(base) = std::env::var_os(var) {
                 for dir in ["Minecraft Launcher", "Minecraft"] {
@@ -1252,7 +1245,17 @@ pub fn find_launcher() -> Option<crate::launch::LaunchMethod> {
                 }
             }
         }
-        None
+        // Installed Store apps keep a data folder named after their package.
+        let store_installed = std::env::var_os("LOCALAPPDATA").is_some_and(|local| {
+            PathBuf::from(local)
+                .join("Packages")
+                .join("Microsoft.4297127D64EC6_8wekyb3d8bbwe")
+                .is_dir()
+        });
+        store_installed.then(|| LaunchMethod::StoreApp {
+            aumid: STORE_LAUNCHER.to_string(),
+            name: "the Minecraft Launcher".to_string(),
+        })
     }
     #[cfg(not(windows))]
     {

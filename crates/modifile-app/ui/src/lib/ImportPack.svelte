@@ -84,7 +84,10 @@
           <div class="hit">
             <Thumb src={hit.icon_url} label={hit.title} size={55} />
             <div class="grow col" style="gap:3px">
-              <div class="row"><b class="ellipsis">{hit.title}</b><span class="chip">{hit.source}</span></div>
+              <div class="row">
+                <b class="ellipsis">{hit.title}</b><span class="chip">{hit.source}</span>
+                {#if hit.also.length}<span class="tiny faint" title="The same pack is published there too. Shown once, from {hit.source}.">also on {hit.also.map((a) => a.source).join(", ")}</span>{/if}
+              </div>
               <span class="small muted ellipsis">{hit.description}</span>
               <span class="tiny faint">{hit.author ? `by ${hit.author} · ` : ""}{hit.popularity}</span>
             </div>
