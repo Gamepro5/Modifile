@@ -1,10 +1,6 @@
 <script lang="ts">
-  import { api, type Settings } from "./api";
-  import { run, toast, openFolder, openLink, ui, checkAppUpdate, installAppUpdate, isBusy } from "./state.svelte";
-
-  // A classic token, named for you, with no scopes ticked.
-  const GITHUB_TOKEN_URL = "https://github.com/settings/tokens/new?description=Modifile&scopes=";
-  const CURSEFORGE_KEY_URL = "https://console.curseforge.com/?#/api-keys";
+  import { api, GITHUB_TOKEN_URL, CURSEFORGE_KEY_URL, type Settings } from "./api";
+  import { run, toast, openFolder, openLink, ui, checkAppUpdate, installAppUpdate, isBusy, resetHints } from "./state.svelte";
   import Icon from "./Icon.svelte";
   import { zoom, setZoom, DEFAULT_ZOOM } from "./zoom.svelte";
 
@@ -15,8 +11,9 @@
   async function load() {
     s = await api.settings();
   }
+  // Again whenever the walkthrough closes: keys can be saved from inside it.
   $effect(() => {
-    load();
+    if (!ui.tutorial) load();
   });
 
   async function set(key: string, value: string, done: string) {
@@ -45,6 +42,16 @@
     </div>
   </section>
 
+  <section class="card">
+    <h2>Hints</h2>
+    <div class="row">
+      <span class="grow">The walkthrough from the first start (what profiles are, setting up your keys, adding,
+        playing and sharing), and the mods in game folders you chose to leave alone. Resetting hints opens the
+        walkthrough again and asks about those mods again next time you activate.</span>
+      <button onclick={resetHints}><Icon name="refresh" size={18} />Reset hints</button>
+    </div>
+  </section>
+
   {#if s}
     <section class="card">
       <h2>Sources</h2>
@@ -55,7 +62,7 @@
           <summary>How to get one</summary>
           <ol class="small">
             <li>Open GitHub's new-token page (you'll be asked to sign in). The name is filled in for you.</li>
-            <li>Pick an expiration — <b>No expiration</b> means you never have to do this again.</li>
+            <li>Pick an expiration. <b>No expiration</b> means you never have to do this again.</li>
             <li><b>Leave every scope box unticked.</b> Modifile only reads public releases, and a token that can do
               nothing else is safe to have lying around.</li>
             <li>Press <b>Generate token</b> at the bottom, copy the <code>ghp_…</code> text, and paste it below.</li>
@@ -75,7 +82,7 @@
           <summary>How to get one</summary>
           <ol class="small">
             <li>Open the CurseForge for Studios console and sign in (a Google account works).</li>
-            <li>Go to <b>API keys</b>. If the page asks you to apply for API access first, fill in the short form —
+            <li>Go to <b>API keys</b>. If the page asks you to apply for API access first, fill in the short form;
               "personal use with Modifile" is enough. Approval can take a few days.</li>
             <li>Copy the key shown there and paste it below. Keep it to yourself: CurseForge forbids sharing keys,
               and a shared key can be revoked for everyone using it.</li>
@@ -90,7 +97,7 @@
         <label class="check small">
           <input type="checkbox" checked={s.curseforge_direct} onchange={(e) => set("curseforge_direct", String((e.target as HTMLInputElement).checked), "Saved.")} />
           <span>Fetch files whose authors switched off third-party downloads, from CurseForge's CDN
-            <span class="muted">— on by default. Some popular mods (all of FTB's, for one) need it. CurseForge's
+            <span class="muted">On by default. Some popular mods (all of FTB's, for one) need it. CurseForge's
               API deliberately withholds these links, so if they object, the key is what they could revoke.</span></span>
         </label>
       </div>
@@ -101,7 +108,7 @@
       <label class="check">
         <input type="checkbox" checked={s.allow_no_source} onchange={(e) => set("allow_no_source", String((e.target as HTMLInputElement).checked), "Saved.")} />
         <span>Allow mods that publish no source code
-          <span class="small muted">— most Thunderstore and CurseForge mods. Nobody can audit these.</span></span>
+          <span class="small muted">That's most Thunderstore and CurseForge mods. Nobody can audit these.</span></span>
       </label>
     </section>
 
@@ -120,7 +127,7 @@
       <h2>Updates</h2>
       <div class="row">
         <span class="grow">This is Modifile <b>{s.version}</b>.
-          {#if ui.appUpdated}<span class="good">{ui.appUpdated} is installed — restart to use it.</span>
+          {#if ui.appUpdated}<span class="good">{ui.appUpdated} is installed. Restart to use it.</span>
           {:else if ui.appUpdate}<span class="good">{ui.appUpdate.version} is out.</span>{/if}</span>
         {#if ui.appUpdated}
           <button class="primary" onclick={() => api.relaunch().catch((e) => toast("error", String(e)))}>Restart</button>
@@ -134,13 +141,13 @@
       <label class="check">
         <input type="checkbox" checked={s.update_checks} onchange={(e) => set("update_checks", String((e.target as HTMLInputElement).checked), "Saved.")} />
         <span>Check for a newer Modifile when it starts
-          <span class="small muted">— one request to GitHub, nothing runs in the background.</span></span>
+          <span class="small muted">One request to GitHub; nothing runs in the background.</span></span>
       </label>
       <label class="check">
         <input type="checkbox" checked={s.auto_update} disabled={!s.update_checks}
           onchange={(e) => set("auto_update", String((e.target as HTMLInputElement).checked), "Saved.")} />
         <span>Install it without asking
-          <span class="small muted">— still verified against GitHub's checksum; it takes effect on the next start.</span></span>
+          <span class="small muted">Still verified against GitHub's checksum. It takes effect on the next start.</span></span>
       </label>
     </section>
   {:else}

@@ -25,6 +25,12 @@ zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
 # small tar reader and nothing else.
 tar = { version = "0.4", default-features = false }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# GameBanana hosts .7z and .rar as well as .zip: in a sample of TF2 mods,
+# about a quarter of files were .rar. 7z is pure Rust; decoding only.
+sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["util", "bzip2", "ppmd", "deflate"] }
+# RAR has no complete pure-Rust decoder, so this builds RARLAB's own
+# extract-only UnRAR source (freeware licence, which allows exactly this).
+unrar = "0.5.8"
 
 [dev-dependencies]
 toml = "1.1.6"

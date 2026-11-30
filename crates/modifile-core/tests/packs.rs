@@ -687,3 +687,55 @@ fn a_doorstop_pack_names_the_assembly_to_invoke() {
         );
     }
 }
+
+// --- Team Fortress 2 ------------------------------------------------------
+
+/// Where one archive entry of a TF2 mod lands, given the folder a wrapping
+/// rule makes for it; `None` when nothing installs it.
+fn tf2_dest(path: &str, folder: &str) -> Option<String> {
+    let tf2 = pack("tf2.toml");
+    let client = tf2.target("client").unwrap();
+    let rule = tf2.rule_for(path, "client")?;
+    tf2.destination_in(path, client, rule, folder)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+}
+
+#[test]
+fn tf2_mods_land_in_custom_whatever_shape_the_archive_is() {
+    // A folder named for the mod, the most common layout.
+    assert_eq!(tf2_dest("MyHud/resource/ui/hudplayerhealth.res", "x").as_deref(), Some("tf/custom/MyHud/resource/ui/hudplayerhealth.res"));
+    assert_eq!(tf2_dest("MyHud/info.vdf", "x").as_deref(), Some("tf/custom/MyHud/info.vdf"));
+    // That folder wrapped in another (a real GameBanana RAR, mod 735329).
+    assert_eq!(
+        tf2_dest("Demoman To Mad Mew Mew/Pink Demoman/materials/vgui/a.vtf", "x").as_deref(),
+        Some("tf/custom/Pink Demoman/materials/vgui/a.vtf")
+    );
+    // Packed from the game folder, or from the custom folder.
+    assert_eq!(tf2_dest("tf/custom/MyHud/info.vdf", "x").as_deref(), Some("tf/custom/MyHud/info.vdf"));
+    assert_eq!(tf2_dest("Team Fortress 2/tf/custom/skin.vpk", "x").as_deref(), Some("tf/custom/skin.vpk"));
+    assert_eq!(tf2_dest("custom/foo/materials/a.vmt", "x").as_deref(), Some("tf/custom/foo/materials/a.vmt"));
+    // A .vpk wherever it is.
+    assert_eq!(tf2_dest("pak/thing.vpk", "x").as_deref(), Some("tf/custom/thing.vpk"));
+    // Loose contents get a folder of their own, named for the download.
+    assert_eq!(tf2_dest("sound/ui/hitsound.wav", "hitsound_v2").as_deref(), Some("tf/custom/hitsound_v2/sound/ui/hitsound.wav"));
+    assert_eq!(tf2_dest("info.vdf", "hud_v3").as_deref(), Some("tf/custom/hud_v3/info.vdf"));
+    // A map on its own goes to maps; a readme at the top is not installed.
+    assert_eq!(tf2_dest("cp_dust2bowl.bsp", "x").as_deref(), Some("tf/maps/cp_dust2bowl.bsp"));
+    assert_eq!(tf2_dest("readme.txt", "x"), None);
+}
+
+#[test]
+fn tf2_knows_its_own_files_and_warns_about_vac() {
+    let tf2 = pack("tf2.toml");
+    assert!(tf2.is_game_owned("tf/custom/readme.txt"));
+    assert!(tf2.is_game_owned("tf/custom/workshop/123/file.vpk"));
+    assert!(!tf2.is_game_owned("tf/custom/hitsound/sound/ui/hitsound.wav"));
+    assert!(tf2.pack.online.warns());
+    assert_eq!(tf2.pack.online.anti_cheat.as_deref(), Some("VAC"));
+    assert_eq!(tf2.pack.search.gamebanana_game_id, Some(297));
+    // Every flavour of archive GameBanana hosts is unpacked.
+    let client = tf2.target("client").unwrap();
+    for name in ["hud.zip", "hud.7z", "hud.rar", "skin.vpk"] {
+        assert!(tf2.select_asset(&[name.to_string()], client).is_some(), "{name}");
+    }
+}

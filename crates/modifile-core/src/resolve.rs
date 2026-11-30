@@ -386,7 +386,7 @@ impl Engine {
                         version: None,
                         current,
                         ok: false,
-                        note: "added from a file — check it yourself".to_string(),
+                        note: "added from a file; check it yourself".to_string(),
                     };
                 }
                 match self.best_release(pack, target, &entry.id).await {

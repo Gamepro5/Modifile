@@ -288,7 +288,7 @@ impl Thunderstore {
     fn require_pair(id: &ModId) -> Result<(&str, &str)> {
         if id.owner.is_empty() || id.repo.is_empty() {
             return Err(Error::other(format!(
-                "`{id}` is not a complete Thunderstore id — packages are addressed as \
+                "`{id}` is not a complete Thunderstore id: packages are addressed as \
                  `thunderstore:Namespace/PackageName`"
             )));
         }
@@ -417,7 +417,7 @@ impl Thunderstore {
                     ));
                 }
                 return Err(Error::NotFound(format!(
-                    "Thunderstore version {version} of {}/{}{why} — the newest it \
+                    "Thunderstore version {version} of {}/{}{why}. The newest it \
                      publishes is {}",
                     id.owner, id.repo, pkg.latest.version_number
                 )));

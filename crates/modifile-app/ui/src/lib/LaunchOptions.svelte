@@ -59,7 +59,7 @@
           {#if memoryDirty}
             Not saved yet.
           {:else}
-            {gb(mem.mb)} — {sourceText}.
+            {gb(mem.mb)} ({sourceText}).
           {/if}
           {#if mem.source !== "suggested" && mem.suggested_mb !== mem.mb}Suggested: {gb(mem.suggested_mb)}.{/if}
           {#if mem.pack_mb && mem.source === "yours"}The pack recommends {gb(mem.pack_mb)}.{/if}

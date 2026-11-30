@@ -1,0 +1,434 @@
+//! Mods in a game folder that Modifile did not put there.
+//!
+//! Activation never overwrites a file it did not place. That is the right
+//! default, and on its own it is a bad experience: a folder full of addons
+//! installed by hand (or by another manager) produces one "skipped" line per
+//! file and a profile that is only partly installed. So before activating,
+//! the folder is looked at item by item — an addon folder, a jar, a plugin —
+//! and each one that is not this profile's can be:
+//!
+//! - **adopted**: made part of the profile. A Minecraft jar Modrinth knows by
+//!   its hash becomes that Modrinth mod at that exact version, so it updates
+//!   like any other; anything else becomes a mod from your own file. A folder
+//!   that holds a different build of a mod already in the profile is set aside
+//!   instead, so the profile's own build goes in.
+//! - **set aside**: moved out of the game folder into Modifile's data folder,
+//!   never deleted, so a mistake is one move back.
+//! - **left alone**: the front end's choice; nothing here changes.
+//!
+//! Files that are byte for byte the ones this profile installs are not
+//! reported at all — activation takes those over by itself (see
+//! `deploy::apply`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::deploy::{same_contents, Manifest};
+use crate::engine::{sanitize_name, Engine};
+use crate::error::{Context, Error, Result};
+use crate::pack::{CompiledPack, Target};
+use crate::profile::{Lock, LockEntry, ModEntry, Profile};
+use crate::source::{ModId, SourceKind};
+
+/// One thing in a mod folder: a top-level folder or file under it.
+#[derive(Debug, Clone, Serialize)]
+pub struct ForeignItem {
+    /// Relative to the folder being checked, with forward slashes:
+    /// `Interface/AddOns/HandyNotes_Legion`, `mods/sodium.jar`.
+    pub rel: String,
+    /// Its own name, for display.
+    pub name: String,
+    pub is_dir: bool,
+    pub files: usize,
+    pub bytes: u64,
+    /// A mod in this profile installs files here too — this is a different
+    /// build of it, or leftovers next to it. Adopting sets it aside so the
+    /// profile's build goes in.
+    pub overlaps: Option<String>,
+}
+
+/// What adopting did.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct AdoptReport {
+    /// Became Modrinth mods, pinned to the exact version found.
+    pub identified: Vec<String>,
+    /// Became mods from your own file.
+    pub from_files: Vec<String>,
+    /// Different builds of the profile's own mods, moved aside.
+    pub set_aside: Vec<String>,
+    /// Could not be adopted, with the reason. Left where they are.
+    pub failed: Vec<(String, String)>,
+    /// Where set-aside items went, if any were.
+    pub backup: Option<PathBuf>,
+}
+
+fn rel_string(rel: &Path) -> String {
+    rel.to_string_lossy().replace('\\', "/")
+}
+
+fn walk(dir: &Path, out: &mut Vec<(PathBuf, u64)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        match entry.metadata() {
+            Ok(m) if m.is_dir() => walk(&path, out),
+            Ok(m) => out.push((path, m.len())),
+            Err(_) => {}
+        }
+    }
+}
+
+/// Move a file or folder, across drives if it has to (copy, then delete).
+fn move_path(from: &Path, to: &Path) -> Result<()> {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).ctx(format!("creating {}", parent.display()))?;
+    }
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    if from.is_dir() {
+        let mut files = Vec::new();
+        walk(from, &mut files);
+        for (file, _) in files {
+            let rel = file.strip_prefix(from).expect("walked from here");
+            let dest = to.join(rel);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).ctx(format!("creating {}", parent.display()))?;
+            }
+            std::fs::copy(&file, &dest).ctx(format!("copying {}", file.display()))?;
+        }
+        std::fs::remove_dir_all(from).ctx(format!("removing {}", from.display()))?;
+    } else {
+        std::fs::copy(from, to).ctx(format!("copying {}", from.display()))?;
+        std::fs::remove_file(from).ctx(format!("removing {}", from.display()))?;
+    }
+    Ok(())
+}
+
+/// Zip a folder as `<name>/…`, the shape addon and plugin archives come in,
+/// so the pack's install rules put it back exactly where it was.
+fn zip_folder(dir: &Path, out: &Path) -> Result<()> {
+    use std::io::Write;
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let file = std::fs::File::create(out).ctx(format!("writing {}", out.display()))?;
+    let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
+    let options: zip::write::SimpleFileOptions =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let mut files = Vec::new();
+    walk(dir, &mut files);
+    files.sort();
+    for (path, _) in files {
+        let rel = path.strip_prefix(dir).expect("walked from here");
+        zip.start_file(format!("{name}/{}", rel_string(rel)), options)?;
+        zip.write_all(&std::fs::read(&path).ctx(format!("reading {}", path.display()))?)?;
+    }
+    zip.finish()?;
+    Ok(())
+}
+
+impl Engine {
+    /// The record of what Modifile placed in `root` for this target, whether
+    /// it is the game's folder or the profile's own.
+    fn manifest_at(&self, pack: &CompiledPack, profile: &Profile, target: &Target, root: &Path) -> Option<Manifest> {
+        let shared = self.manifest(pack.id(), &target.id).ok().flatten();
+        let own = self.own_manifest(&profile.id(), &target.id).ok().flatten();
+        [shared, own].into_iter().flatten().find(|m| m.root == root)
+    }
+
+    /// Everything in this folder's mod directories that Modifile did not put
+    /// there and that is not identical to what this profile installs, as
+    /// items rather than files.
+    pub fn foreign_items(
+        &self,
+        pack: &CompiledPack,
+        profile: &Profile,
+        lock: &Lock,
+        target: &Target,
+        root: &Path,
+    ) -> Result<Vec<ForeignItem>> {
+        let plan = self.plan(pack, profile, lock, target, root)?;
+        let planned: BTreeMap<PathBuf, (&Path, &str)> = plan
+            .files
+            .iter()
+            .filter(|f| f.base == crate::deploy::Base::Game && !f.mutable)
+            .map(|f| (root.join(&f.rel), (f.src.as_path(), f.mod_id.as_str())))
+            .collect();
+        let ours: BTreeSet<PathBuf> = self
+            .manifest_at(pack, profile, target, root)
+            .map(|m| m.files.iter().map(|f| m.path_of(f)).collect())
+            .unwrap_or_default();
+
+        let mut items: BTreeMap<PathBuf, ForeignItem> = BTreeMap::new();
+        for (dir, is_state) in pack.managed_dirs(target, root) {
+            // Settings folders belong to the profile; anything there is expected.
+            if is_state {
+                continue;
+            }
+            let mut files = Vec::new();
+            walk(&dir, &mut files);
+            for (path, size) in files {
+                if ours.contains(&path) {
+                    continue;
+                }
+                let planned_here = planned.get(&path);
+                if planned_here.is_some_and(|(src, _)| same_contents(&path, src)) {
+                    continue;
+                }
+                if path.strip_prefix(root).is_ok_and(|r| pack.is_game_owned(&rel_string(r))) {
+                    continue;
+                }
+                let Ok(inside) = path.strip_prefix(&dir) else { continue };
+                let Some(top) = inside.components().next() else { continue };
+                let item_path = dir.join(top);
+                let Ok(rel) = item_path.strip_prefix(root) else { continue };
+                let item = items.entry(item_path.clone()).or_insert_with(|| ForeignItem {
+                    rel: rel_string(rel),
+                    name: top.as_os_str().to_string_lossy().into_owned(),
+                    is_dir: item_path.is_dir(),
+                    files: 0,
+                    bytes: 0,
+                    overlaps: None,
+                });
+                item.files += 1;
+                item.bytes += size;
+            }
+        }
+
+        // An item overlaps a mod when that mod installs anything inside it —
+        // even if this particular file is an extra the mod does not ship.
+        for (path, item) in items.iter_mut() {
+            item.overlaps = planned
+                .iter()
+                .find(|(p, _)| *p == path || p.starts_with(path))
+                .map(|(_, (_, id))| id.to_string());
+        }
+        Ok(items.into_values().collect())
+    }
+
+    /// Move items out of the folder into Modifile's data folder. Returns
+    /// where they went.
+    pub fn set_aside(&self, game: &str, root: &Path, rels: &[String]) -> Result<PathBuf> {
+        let backup = self
+            .paths
+            .home
+            .join("set-aside")
+            .join(format!("{game}-{}", crate::paths::now_millis()));
+        for rel in rels {
+            let from = safe_join(root, rel)?;
+            if !from.exists() {
+                continue;
+            }
+            move_path(&from, &backup.join(rel))?;
+        }
+        Ok(backup)
+    }
+
+    /// Make items part of the profile. The caller saves the profile and the
+    /// lock, then activates, which takes the files on disk over as they are.
+    pub async fn adopt_foreign(
+        &self,
+        pack: &CompiledPack,
+        profile: &mut Profile,
+        lock: &mut Lock,
+        target: &Target,
+        root: &Path,
+        items: &[ForeignItem],
+    ) -> Result<AdoptReport> {
+        let mut report = AdoptReport::default();
+
+        // A different build of a mod this profile has: the profile's build is
+        // the one it means to run, so this one is moved aside for it.
+        let (overlapping, new): (Vec<&ForeignItem>, Vec<&ForeignItem>) =
+            items.iter().partition(|i| i.overlaps.is_some());
+        if !overlapping.is_empty() {
+            let rels: Vec<String> = overlapping.iter().map(|i| i.rel.clone()).collect();
+            report.backup = Some(self.set_aside(pack.id(), root, &rels)?);
+            report.set_aside = overlapping.iter().map(|i| i.name.clone()).collect();
+        }
+
+        // Jars Modrinth can name: one request for all of them.
+        let mut by_hash: BTreeMap<String, crate::source::modrinth::HashedVersion> = BTreeMap::new();
+        let mut hashes: BTreeMap<String, String> = BTreeMap::new();
+        if pack.pack.search.modrinth {
+            for item in new.iter().filter(|i| !i.is_dir) {
+                if let Ok(h) = crate::hash::sha512_file(&safe_join(root, &item.rel)?) {
+                    hashes.insert(item.rel.clone(), h);
+                }
+            }
+            if !hashes.is_empty() {
+                let list: Vec<String> = hashes.values().cloned().collect();
+                by_hash = self.modrinth.versions_by_hash(&list, "sha512").await.unwrap_or_default();
+            }
+        }
+
+        let scratch = self.paths.downloads().join(format!("adopt-{}", crate::paths::now_millis()));
+        for item in new {
+            let path = safe_join(root, &item.rel)?;
+            let known = hashes
+                .get(&item.rel)
+                .and_then(|h| by_hash.get(h))
+                .filter(|v| !v.project_id.is_empty());
+            if let Some(version) = known {
+                let id = ModId::project(SourceKind::Modrinth, version.project_id.clone());
+                if profile.find(&id).is_some() {
+                    report.failed.push((item.name.clone(), "the profile already has this mod at another version".into()));
+                    continue;
+                }
+                let mut entry = ModEntry::new(id);
+                entry.pin = Some(version.version_number.clone()).filter(|v| !v.is_empty());
+                profile.add(entry);
+                report.identified.push(format!("{} ({})", version.name, version.version_number));
+                continue;
+            }
+
+            match self.adopt_file(pack, profile, lock, target, root, &path, item, &scratch) {
+                Ok(()) => report.from_files.push(item.name.clone()),
+                Err(e) => report.failed.push((item.name.clone(), e.to_string())),
+            }
+        }
+        std::fs::remove_dir_all(&scratch).ok();
+        Ok(report)
+    }
+
+    /// Adopt one item as a mod from your own file, and prove the pack would
+    /// install it exactly where it already is; otherwise undo it. A mod that
+    /// landed somewhere else would leave the original behind and a copy
+    /// beside it.
+    #[allow(clippy::too_many_arguments)]
+    fn adopt_file(
+        &self,
+        pack: &CompiledPack,
+        profile: &mut Profile,
+        lock: &mut Lock,
+        target: &Target,
+        root: &Path,
+        path: &Path,
+        item: &ForeignItem,
+        scratch: &Path,
+    ) -> Result<()> {
+        let stem = Path::new(&item.name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| item.name.clone());
+        let id = ModId::project(SourceKind::Local, sanitize_name(&stem));
+        if profile.find(&id).is_some() {
+            return Err(Error::other("the profile already has a mod by this name"));
+        }
+        let file = if item.is_dir {
+            std::fs::create_dir_all(scratch).ctx(format!("creating {}", scratch.display()))?;
+            let zip = scratch.join(format!("{}.zip", sanitize_name(&item.name)));
+            zip_folder(path, &zip)?;
+            zip
+        } else {
+            path.to_path_buf()
+        };
+        let entry: LockEntry = self.import_file(pack, profile, &file, Some(id.clone()))?;
+        lock.mods.retain(|l| l.id != id);
+        lock.mods.push(entry);
+
+        let plan = self.plan(pack, profile, lock, target, root)?;
+        let lands: BTreeSet<PathBuf> = plan
+            .files
+            .iter()
+            .filter(|f| f.mod_id == id.to_string())
+            .map(|f| root.join(&f.rel))
+            .collect();
+        let mut on_disk = Vec::new();
+        if item.is_dir {
+            walk(path, &mut on_disk);
+        } else {
+            on_disk.push((path.to_path_buf(), 0));
+        }
+        if lands.is_empty() || !on_disk.iter().all(|(p, _)| lands.contains(p)) {
+            profile.remove(&id);
+            lock.mods.retain(|l| l.id != id);
+            return Err(Error::other(format!(
+                "{}'s rules would install it somewhere else, so it was left as it is",
+                pack.pack.game.name
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// `root/rel`, refusing anything that climbs out of `root`. The paths come
+/// from the window, which got them from us, but they are still input.
+fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
+    let rel = Path::new(rel);
+    if rel.is_absolute()
+        || rel
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(Error::other(format!("{} is not inside the game folder", rel.display())));
+    }
+    Ok(root.join(rel))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn engine(tag: &str) -> Engine {
+        let dir = std::env::temp_dir().join(format!("modifile-foreign-{tag}-{}", crate::paths::now_millis()));
+        let paths = crate::Paths::rooted(&dir);
+        crate::install_bundled_packs(&paths).expect("packs");
+        Engine::open(paths, None).expect("engine")
+    }
+
+    #[test]
+    fn addons_put_in_by_hand_are_found_adopted_and_set_aside() {
+        let engine = engine("wow");
+        let pack = engine.pack("wow").expect("wow pack").clone();
+        let target = pack.target("client").expect("client").clone();
+        let root = engine.paths.home.join("World of Warcraft").join("_retail_");
+        let addons = root.join("Interface/AddOns");
+        std::fs::create_dir_all(addons.join("Handmade/media")).unwrap();
+        std::fs::write(addons.join("Handmade/Handmade.toc"), b"## Title: Handmade").unwrap();
+        std::fs::write(addons.join("Handmade/media/icon.blp"), b"pixels").unwrap();
+        std::fs::create_dir_all(addons.join("Other")).unwrap();
+        std::fs::write(addons.join("Other/Other.toc"), b"## Title: Other").unwrap();
+        // Saved variables are the profile's business, never reported.
+        std::fs::create_dir_all(root.join("WTF/Account")).unwrap();
+        std::fs::write(root.join("WTF/Account/x.lua"), b"x = 1").unwrap();
+
+        let mut profile = Profile::new("main", "wow");
+        let mut lock = Lock::default();
+        let items = engine.foreign_items(&pack, &profile, &lock, &target, &root).unwrap();
+        let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["Handmade", "Other"]);
+        assert_eq!(items[0].files, 2);
+        assert!(items.iter().all(|i| i.is_dir && i.overlaps.is_none()));
+
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let handmade = vec![items[0].clone()];
+        let report = rt
+            .block_on(engine.adopt_foreign(&pack, &mut profile, &mut lock, &target, &root, &handmade))
+            .unwrap();
+        assert_eq!(report.from_files, ["Handmade"], "{:?}", report.failed);
+        assert!(profile.mods.iter().any(|m| m.id.to_string() == "local:Handmade"));
+
+        // Adopted, it is the profile's own now — identical, so not reported.
+        let after = engine.foreign_items(&pack, &profile, &lock, &target, &root).unwrap();
+        assert_eq!(after.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Other"]);
+
+        // And activating takes the files over without copying anything in.
+        let plan = engine.plan(&pack, &profile, &lock, &target, &root).unwrap();
+        let options = crate::engine::DeployOptions { force: false, assume_stopped: true };
+        let deployed = engine.deploy(&pack, &target, &plan, &profile.id(), options).unwrap();
+        assert_eq!(deployed.recognised, 2);
+        assert!(deployed.skipped.is_empty(), "{:?}", deployed.skipped);
+
+        // Setting aside moves, never deletes.
+        let backup = engine.set_aside("wow", &root, &[after[0].rel.clone()]).unwrap();
+        assert!(!addons.join("Other").exists());
+        assert!(backup.join("Interface/AddOns/Other/Other.toc").exists());
+        assert!(engine.set_aside("wow", &root, &["../outside".into()]).is_err());
+
+        std::fs::remove_dir_all(&engine.paths.home).ok();
+    }
+}

@@ -177,7 +177,7 @@ pub fn spawn(method: &LaunchMethod, root: &Path, args: &LaunchArgs) -> Result<()
             let Some(steam) = crate::steam::executable() else {
                 return Err(Error::other(format!(
                     "this profile needs to start the game with extra arguments, and that \
-                     has to go through Steam itself — which could not be found. Set a \
+                     has to go through Steam itself, which could not be found. Set a \
                      launch command for this game, or add `-applaunch {app_id} …` to \
                      Steam's own launch options for it."
                 )));
@@ -388,8 +388,8 @@ impl LaunchSettings {
 pub fn no_method(game: &str, target: &str) -> Error {
     Error::other(format!(
         "nothing here knows how to start {target}. Its pack declares no Steam app id and \
-         no executable, so there is nothing Modifile is allowed to guess at — a pack \
-         cannot name a command to run. Set one yourself for `{game}` in Settings, or \
+         no executable, so there is nothing Modifile is allowed to guess at (a pack \
+         cannot name a command to run). Set one yourself for `{game}` in Settings, or \
          launch the game the way you normally do; the mods are already in place either way."
     ))
 }

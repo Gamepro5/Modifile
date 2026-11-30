@@ -69,7 +69,7 @@
       {#if java.found.length}
         <select bind:value={javaPath}>
           {#each java.found as j (j.path)}
-            <option value={j.path}>Java {j.major} ({j.version}){j.major === java.wanted ? " — recommended" : ""} · {j.path}</option>
+            <option value={j.path}>Java {j.major} ({j.version}){j.major === java.wanted ? ", recommended" : ""} · {j.path}</option>
           {/each}
         </select>
       {/if}
@@ -87,7 +87,7 @@
   </div>
 
   <label class="field">
-    <span class="caps">Memory — {(memory / 1024).toFixed(1)} GB</span>
+    <span class="caps">Memory: {(memory / 1024).toFixed(1)} GB</span>
     <input type="range" min="1024" max="16384" step="512" bind:value={memory} />
   </label>
 

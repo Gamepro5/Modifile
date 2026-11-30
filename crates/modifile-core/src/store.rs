@@ -103,7 +103,7 @@ impl Store {
         std::fs::create_dir_all(&staging).ctx(format!("creating {}", staging.display()))?;
 
         let result = if unpack {
-            unpack_zip(artifact, &staging)
+            unpack_archive(artifact, &staging)
         } else {
             let name = sanitize_file_name(asset_name);
             std::fs::copy(artifact, staging.join(&name))
@@ -489,6 +489,92 @@ pub fn extract_over(archive: &Path, dest: &Path, preserve: &[PathBuf]) -> Result
         written += 1;
     }
     Ok(written)
+}
+
+/// Which kind of archive a file is, by its first bytes. Names lie (a `.zip`
+/// that is really a RAR is common on GameBanana); the signature does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchiveKind {
+    Zip,
+    SevenZip,
+    Rar,
+}
+
+fn archive_kind(path: &Path) -> Option<ArchiveKind> {
+    use std::io::Read;
+    let mut head = [0u8; 8];
+    let n = std::fs::File::open(path).ok()?.read(&mut head).ok()?;
+    let head = &head[..n];
+    if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
+        Some(ArchiveKind::Zip)
+    } else if head.starts_with(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) {
+        Some(ArchiveKind::SevenZip)
+    } else if head.starts_with(b"Rar!\x1A\x07") {
+        Some(ArchiveKind::Rar)
+    } else {
+        None
+    }
+}
+
+/// Unpack a zip, 7z or RAR into `dest`. Every entry goes through
+/// `safe_relative` whichever format it came from, so none of them can write
+/// outside `dest`.
+fn unpack_archive(archive: &Path, dest: &Path) -> Result<()> {
+    match archive_kind(archive) {
+        Some(ArchiveKind::Zip) => unpack_zip(archive, dest),
+        Some(ArchiveKind::SevenZip) => unpack_7z(archive, dest),
+        Some(ArchiveKind::Rar) => unpack_rar(archive, dest),
+        None => Err(Error::other(format!(
+            "{} is not an archive Modifile can open (zip, 7z or rar)",
+            archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        ))),
+    }
+}
+
+fn unpack_7z(archive: &Path, dest: &Path) -> Result<()> {
+    sevenz_rust2::decompress_file_with_extract_fn(archive, dest, |entry, reader, _| {
+        let Some(rel) = safe_relative(entry.name()) else {
+            return Ok(true);
+        };
+        let out_path = dest.join(rel);
+        if entry.is_directory() {
+            std::fs::create_dir_all(&out_path)?;
+            return Ok(true);
+        }
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&out_path)?);
+        std::io::copy(reader, &mut out)?;
+        Ok(true)
+    })
+    .map_err(|e| Error::other(format!("{} could not be unpacked as 7z: {e}", archive.display())))
+}
+
+fn unpack_rar(archive: &Path, dest: &Path) -> Result<()> {
+    let bad = |e: unrar::error::UnrarError| Error::other(format!("{} could not be unpacked as RAR: {e}", archive.display()));
+    let mut open = unrar::Archive::new(archive).open_for_processing().map_err(bad)?;
+    while let Some(header) = open.read_header().map_err(bad)? {
+        let name = header.entry().filename.to_string_lossy().into_owned();
+        let is_dir = header.entry().is_directory();
+        open = match safe_relative(&name) {
+            Some(rel) if !is_dir => {
+                // UnRAR is native code and takes the path as given: on
+                // Windows it wants one kind of slash.
+                let out_path = crate::paths::tidy(dest.join(rel));
+                if let Some(parent) = out_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                header.extract_to(&out_path).map_err(bad)?
+            }
+            Some(rel) => {
+                std::fs::create_dir_all(dest.join(rel))?;
+                header.skip().map_err(bad)?
+            }
+            None => header.skip().map_err(bad)?,
+        };
+    }
+    Ok(())
 }
 
 fn unpack_zip(archive: &Path, dest: &Path) -> Result<()> {

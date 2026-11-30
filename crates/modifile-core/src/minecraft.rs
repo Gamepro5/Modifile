@@ -368,7 +368,7 @@ pub fn java_advice(wanted: Option<u32>) -> String {
     let major = wanted.unwrap_or(21);
     format!(
         "Java {major} is needed and none was found. Install it from \
-         https://adoptium.net/temurin/releases/?version={major} — or open the \
+         https://adoptium.net/temurin/releases/?version={major}, or open the \
          Minecraft launcher and play this version once, which downloads the Java it \
          needs into the launcher, where Modifile also looks."
     )
@@ -1147,7 +1147,7 @@ pub async fn install_client(
             let java = java.ok_or_else(|| Error::other(java_advice(None)))?;
             if !mc_dir.join("launcher_profiles.json").is_file() {
                 return Err(Error::NotFound(format!(
-                    "{} — the {} installer needs the Minecraft launcher to have been opened \
+                    "{}. The {} installer needs the Minecraft launcher to have been opened \
                      once in this folder first",
                     mc_dir.join("launcher_profiles.json").display(),
                     loader.name()
@@ -1296,7 +1296,7 @@ pub fn write_launcher_profile(
     let path = mc_dir.join("launcher_profiles.json");
     if !path.exists() {
         return Err(Error::NotFound(format!(
-            "{} — the Minecraft launcher has not created its profile list yet. Open \
+            "{}. The Minecraft launcher has not created its profile list yet. Open \
              the launcher once, then try again.",
             path.display()
         )));
@@ -1393,6 +1393,14 @@ fn iso_now() -> String {
         (rem % 3600) / 60,
         rem % 60
     )
+}
+
+/// Seconds since 1970 as ISO-8601, the form release dates are compared in.
+pub(crate) fn iso_from_unix(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, (rem % 3600) / 60, rem % 60)
 }
 
 /// Days since 1970-01-01 to a calendar date (Howard Hinnant's algorithm).

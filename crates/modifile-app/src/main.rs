@@ -115,6 +115,45 @@ fn say(app: &AppHandle, level: &str, text: impl Into<String>) {
     );
 }
 
+/// "12 file(s) placed, 340 already in place" — what an activation did.
+fn placed(report: &modifile_core::deploy::DeployReport) -> String {
+    let mut text = format!("{} file(s) installed", report.linked);
+    if report.recognised > 0 {
+        text.push_str(&format!(
+            ", {} already there and identical (now tracked as this profile's)",
+            report.recognised
+        ));
+    }
+    text
+}
+
+/// Files an activation left alone, without one line per file: a whole addon
+/// in the way is hundreds of files, so they are counted per reason and per
+/// folder (`Interface/AddOns/HandyNotes`), every one still listed when few.
+fn report_skipped(app: &AppHandle, skipped: &[(PathBuf, String)]) {
+    if skipped.len() <= 8 {
+        for (rel, why) in skipped {
+            say(app, "warn", format!("  skipped {}: {why}", rel.display()));
+        }
+        return;
+    }
+    let mut by_reason: BTreeMap<&str, BTreeMap<PathBuf, usize>> = BTreeMap::new();
+    for (rel, why) in skipped {
+        let folder: PathBuf = rel.components().take(3).collect();
+        *by_reason.entry(why.as_str()).or_default().entry(folder).or_default() += 1;
+    }
+    for (why, folders) in by_reason {
+        let total: usize = folders.values().sum();
+        say(app, "warn", format!("  {total} file(s) skipped: {why}"));
+        for (folder, n) in folders.iter().take(10) {
+            say(app, "warn", format!("    {} ({n})", folder.display()));
+        }
+        if folders.len() > 10 {
+            say(app, "warn", format!("    and {} more folder(s)", folders.len() - 10));
+        }
+    }
+}
+
 /// Turn the core's progress events into activity lines.
 fn reporter(app: &AppHandle) -> modifile_core::engine::Reporter {
     let app = app.clone();
@@ -128,7 +167,7 @@ fn reporter(app: &AppHandle) -> modifile_core::engine::Reporter {
             ),
             Event::Cached { .. } => return,
             Event::UpdateAvailable { id, latest, .. } => {
-                ("warn", format!("{}: {latest} is out — this one has to be updated by hand", id.display()))
+                ("warn", format!("{}: {latest} is out; this one has to be updated by hand", id.display()))
             }
             Event::HeldBack { id, have, latest } => {
                 ("warn", format!("{}: held at {have}, {latest} is out", id.display()))
@@ -214,6 +253,65 @@ struct GameView {
     instanced: bool,
     targets: Vec<TargetView>,
     profiles: Vec<ProfileCard>,
+    /// On the side bar.
+    pinned: bool,
+    /// Came with Modifile, rather than added from a pack file.
+    bundled: bool,
+    /// For online games whose servers the publisher polices: the anti-cheat,
+    /// and what the pack says about it. Shown before mods go in.
+    online: Option<OnlineView>,
+}
+
+#[derive(Serialize)]
+struct OnlineView {
+    anti_cheat: Option<String>,
+    note: String,
+}
+
+/// The side bar choices the user made. A game in neither list follows the
+/// default: pinned when it has profiles or was found on this PC, so a game
+/// you never play stays out of the way until you look for it.
+#[derive(Default, serde::Deserialize, Serialize)]
+struct Sidebar {
+    #[serde(default)]
+    pinned: Vec<String>,
+    #[serde(default)]
+    unpinned: Vec<String>,
+}
+
+impl Sidebar {
+    fn load(paths: &Paths) -> Self {
+        std::fs::read(paths.sidebar_file())
+            .ok()
+            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, paths: &Paths) -> Res<()> {
+        let raw = serde_json::to_vec_pretty(self).map_err(err)?;
+        modifile_core::paths::write_atomic(&paths.sidebar_file(), &raw).map_err(err)
+    }
+
+    fn pinned(&self, game: &str, by_default: bool) -> bool {
+        if self.pinned.iter().any(|g| g == game) {
+            true
+        } else if self.unpinned.iter().any(|g| g == game) {
+            false
+        } else {
+            by_default
+        }
+    }
+
+    /// `None` goes back to the default.
+    fn set(&mut self, game: &str, pinned: Option<bool>) {
+        self.pinned.retain(|g| g != game);
+        self.unpinned.retain(|g| g != game);
+        match pinned {
+            Some(true) => self.pinned.push(game.to_string()),
+            Some(false) => self.unpinned.push(game.to_string()),
+            None => {}
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -382,7 +480,7 @@ fn loader_view(state: modifile_core::loader::LoaderState, name: &str) -> LoaderV
         LoaderState::WrongVersion { version } => LoaderView {
             name: name.to_string(),
             state: "wrong",
-            text: format!("{name} {version} — built for a different game version"),
+            text: format!("{name} {version}, built for a different game version"),
             installed: Some(version),
             wanted: None,
         },
@@ -437,6 +535,8 @@ fn card(engine: &Engine, pack: &CompiledPack, profile: &Profile) -> ProfileCard 
 async fn list_games(state: State<'_, App>) -> Res<Vec<GameView>> {
     let engine = state.engine.read().await;
     let profiles = engine.all_profiles();
+    let sidebar = Sidebar::load(&state.paths);
+    let bundled = engine.bundled_games();
     let mut out = Vec::new();
     for pack in &engine.packs {
         let mut cards = Vec::new();
@@ -471,8 +571,15 @@ async fn list_games(state: State<'_, App>) -> Res<Vec<GameView>> {
                 kind: kind_label(t.kind),
                 standalone: t.standalone,
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let by_default = !cards.is_empty() || targets.iter().any(|t| t.root.is_some());
         out.push(GameView {
+            pinned: sidebar.pinned(pack.id(), by_default),
+            bundled: bundled.contains(pack.id()),
+            online: pack.pack.online.warns().then(|| OnlineView {
+                anti_cheat: pack.pack.online.anti_cheat.clone(),
+                note: pack.pack.online.note.trim().to_string(),
+            }),
             id: pack.id().to_string(),
             name: pack.pack.game.name.clone(),
             description: pack.pack.game.description.clone(),
@@ -878,7 +985,7 @@ async fn apply_versions(
             if disabled.is_empty() {
                 String::new()
             } else {
-                format!(" — {} mod(s) switched off until they have a build", disabled.len())
+                format!(", with {} mod(s) switched off until they have a build", disabled.len())
             }
         ),
     );
@@ -905,7 +1012,7 @@ async fn install_loader(app: AppHandle, state: State<'_, App>, game: String, nam
     } else {
         site.dir.clone()
     }
-    .ok_or("the game folder was not found — choose it on the game's page")?;
+    .ok_or("the game folder was not found. Choose it on the game's page")?;
     say(&app, "info", format!("Installing the loader for {}…", site.target.name));
     let done = engine.install_loader(pack, &profile, &root).await.map_err(err)?;
     say(&app, "good", format!("Installed {done}."));
@@ -1252,11 +1359,10 @@ async fn sync_work(app: &AppHandle, engine: &Engine, paths: &Paths, game: &str, 
         .chain(engine.sync_own_sites(pack, &profile, &lock, options));
     for (target, result) in applied {
         match result {
-            Ok((_, report)) => say(
-                &app,
-                "good",
-                format!("{}: up to date ({} file(s) placed, {} removed)", target.name, report.linked, report.removed),
-            ),
+            Ok((_, report)) => {
+                say(&app, "good", format!("{}: up to date ({}, {} removed)", target.name, placed(&report), report.removed));
+                report_skipped(&app, &report.skipped);
+            }
             Err(e) => say(&app, "error", format!("{}: {e}", target.name)),
         }
     }
@@ -1343,13 +1449,115 @@ async fn activate(app: AppHandle, state: State<'_, App>, game: String, name: Str
         let report = engine
             .deploy(pack, &site.target, &plan, &profile.id(), options)
             .map_err(err)?;
-        say(&app, "good", format!("{}: {} file(s) installed", site.target.name, report.linked));
-        for (rel, why) in &report.skipped {
-            say(&app, "warn", format!("  skipped {}: {why}", rel.display()));
-        }
+        say(&app, "good", format!("{}: {}", site.target.name, placed(&report)));
+        report_skipped(&app, &report.skipped);
     }
     let _ = engine.refresh_launcher_profile(pack, &profile);
     Ok(())
+}
+
+/// One game folder's mods that Modifile did not put there.
+#[derive(Serialize)]
+struct ForeignSite {
+    target: String,
+    target_name: String,
+    root: String,
+    items: Vec<modifile_core::foreign::ForeignItem>,
+}
+
+/// Before activating: what is already in the game's mod folders that is not
+/// this profile's, item by item. Identical copies of this profile's own
+/// files are left out — activating takes those over by itself.
+#[tauri::command(rename_all = "snake_case")]
+async fn foreign_check(state: State<'_, App>, game: String, name: String) -> Res<Vec<ForeignSite>> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    let lock = Lock::load(&state.paths.lock_file(&profile.id())).map_err(err)?;
+    let mut out = Vec::new();
+    for site in engine.sites(pack, &profile) {
+        if site.is_own() {
+            continue;
+        }
+        let Some(root) = site.dir.clone() else { continue };
+        let items = engine
+            .foreign_items(pack, &profile, &lock, &site.target, &root)
+            .map_err(err)?;
+        if !items.is_empty() {
+            out.push(ForeignSite {
+                target: site.target.id.clone(),
+                target_name: site.target.name.clone(),
+                root: root.display().to_string(),
+                items,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Adopt the chosen items into the profile, or (`adopt` false) move them out
+/// of the game folder into Modifile's data folder.
+#[tauri::command(rename_all = "snake_case")]
+async fn foreign_resolve(
+    app: AppHandle,
+    state: State<'_, App>,
+    game: String,
+    name: String,
+    target: String,
+    rels: Vec<String>,
+    adopt: bool,
+) -> Res<modifile_core::foreign::AdoptReport> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let mut profile = load_profile(&state.paths, &game, &name)?;
+    let lock_path = state.paths.lock_file(&profile.id());
+    let mut lock = Lock::load(&lock_path).map_err(err)?;
+    let site = engine
+        .site(pack, &profile, &target)
+        .ok_or_else(|| format!("{game} has no target `{target}`"))?;
+    let root = site.dir.clone().ok_or_else(|| format!("{}: folder not found", site.target.name))?;
+
+    // Looked at again rather than trusted from the window: the folder may
+    // have changed since the dialog opened.
+    let items: Vec<_> = engine
+        .foreign_items(pack, &profile, &lock, &site.target, &root)
+        .map_err(err)?
+        .into_iter()
+        .filter(|i| rels.contains(&i.rel))
+        .collect();
+
+    if !adopt {
+        let rels: Vec<String> = items.iter().map(|i| i.rel.clone()).collect();
+        let backup = engine.set_aside(&game, &root, &rels).map_err(err)?;
+        say(&app, "good", format!("Moved {} item(s) out of {} into {}", rels.len(), site.target.name, backup.display()));
+        return Ok(modifile_core::foreign::AdoptReport {
+            set_aside: items.iter().map(|i| i.name.clone()).collect(),
+            backup: Some(backup),
+            ..Default::default()
+        });
+    }
+
+    let report = engine
+        .adopt_foreign(pack, &mut profile, &mut lock, &site.target, &root, &items)
+        .await
+        .map_err(err)?;
+    save_profile(&state.paths, &profile)?;
+    lock.save(&lock_path).map_err(err)?;
+    for line in &report.identified {
+        say(&app, "good", format!("  adopted {line} from Modrinth, by its checksum"));
+    }
+    for line in &report.from_files {
+        say(&app, "good", format!("  adopted {line} as a mod from your own files"));
+    }
+    if let Some(backup) = &report.backup {
+        for line in &report.set_aside {
+            say(&app, "good", format!("  {line} was a different build of a mod in this profile; moved to {}", backup.display()));
+        }
+    }
+    for (item, why) in &report.failed {
+        say(&app, "warn", format!("  could not adopt {item}: {why}"));
+    }
+    Ok(report)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1573,6 +1781,78 @@ async fn set_game_folder(state: State<'_, App>, game: String, target: String, pa
         Some(p) => engine.set_root(&game, &target, PathBuf::from(p)).map_err(err),
         None => engine.clear_root(&game, &target).map_err(err),
     }
+}
+
+/// Profiles of other mod managers (CurseForge, r2modman, Thunderstore Mod
+/// Manager, Prism, Modrinth App) found in their usual places.
+#[tauri::command(rename_all = "snake_case")]
+async fn other_profiles(state: State<'_, App>) -> Res<Vec<modifile_core::migrate::FoundProfile>> {
+    let engine = state.engine.read().await;
+    Ok(engine.find_other_profiles())
+}
+
+/// Read a folder the user pointed at, without changing anything.
+#[tauri::command(rename_all = "snake_case")]
+async fn inspect_other_profile(state: State<'_, App>, path: String) -> Res<modifile_core::migrate::FoundProfile> {
+    let engine = state.engine.read().await;
+    engine.inspect_other_profile(Path::new(&path)).map_err(err)
+}
+
+/// Make a Modifile profile from another manager's.
+#[tauri::command(rename_all = "snake_case")]
+async fn migrate_profile(
+    app: AppHandle,
+    state: State<'_, App>,
+    path: String,
+    game: Option<String>,
+    name: Option<String>,
+) -> Res<modifile_core::migrate::MigrateReport> {
+    let engine = state.engine.read().await;
+    let report = engine
+        .migrate_profile(Path::new(&path), game.as_deref(), name.as_deref(), Some(reporter(&app)))
+        .await
+        .map_err(err)?;
+    say(&app, "good", format!("Brought {} over as {} ({} mod(s))", path, report.profile, report.mods));
+    for (what, why) in &report.skipped {
+        say(&app, "warn", format!("  skipped {what}: {why}"));
+    }
+    for note in &report.notes {
+        say(&app, "info", format!("  {note}"));
+    }
+    Ok(report)
+}
+
+/// Pin a game to the side bar, take it off, or (`None`) go back to the default.
+#[tauri::command(rename_all = "snake_case")]
+async fn set_game_pinned(state: State<'_, App>, game: String, pinned: Option<bool>) -> Res<()> {
+    let mut sidebar = Sidebar::load(&state.paths);
+    sidebar.set(&game, pinned);
+    sidebar.save(&state.paths)
+}
+
+/// Add a game from a pack file someone wrote. It is pinned, since adding it
+/// is about as clear a sign as there is that you play it.
+#[tauri::command(rename_all = "snake_case")]
+async fn add_game_pack(app: AppHandle, state: State<'_, App>, path: String) -> Res<String> {
+    let mut engine = state.engine.write().await;
+    let id = engine.add_game_pack(Path::new(&path)).map_err(err)?;
+    let mut sidebar = Sidebar::load(&state.paths);
+    sidebar.set(&id, Some(true));
+    sidebar.save(&state.paths)?;
+    state.art.lock().await.remove(&id);
+    let name = engine.pack(&id).map(|p| p.pack.game.name.clone()).unwrap_or_else(|| id.clone());
+    say(&app, "good", format!("Added {name} from {path}"));
+    Ok(id)
+}
+
+/// Remove a game that was added from a pack file.
+#[tauri::command(rename_all = "snake_case")]
+async fn remove_game_pack(state: State<'_, App>, game: String) -> Res<()> {
+    let mut engine = state.engine.write().await;
+    engine.remove_game_pack(&game).map_err(err)?;
+    let mut sidebar = Sidebar::load(&state.paths);
+    sidebar.set(&game, None);
+    sidebar.save(&state.paths)
 }
 
 // ---------------------------------------------------------------------------
@@ -1869,7 +2149,7 @@ async fn read_config(state: State<'_, App>, game: String, name: String, target: 
     let profile = load_profile(&state.paths, &game, &name)?;
     let path = config_file_path(&engine, pack, &profile, &target, &rel)?;
     if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > MAX_CONFIG {
-        return Err("this file is too large to edit here — open its folder instead".into());
+        return Err("this file is too large to edit here. Open its folder instead".into());
     }
     let bytes = std::fs::read(&path).map_err(err)?;
     String::from_utf8(bytes).map_err(|_| "this file is not text".into())
@@ -2179,6 +2459,14 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             list_games,
+            set_game_pinned,
+            other_profiles,
+            inspect_other_profile,
+            migrate_profile,
+            foreign_check,
+            foreign_resolve,
+            add_game_pack,
+            remove_game_pack,
             profile_view,
             profile_summaries,
             create_profile,

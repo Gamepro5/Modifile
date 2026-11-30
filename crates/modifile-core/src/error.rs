@@ -47,7 +47,7 @@ pub enum Error {
     /// Deliberately has no override flag. Swapping a plugin under a live game
     /// corrupts the game's state and ours, and there is no version of it that
     /// is safe enough to offer a bypass for.
-    #[error("{game} is running — {detail}. Close it, then try again.")]
+    #[error("{game} is running: {detail}. Close it, then try again.")]
     GameRunning { game: String, detail: String },
 
     /// A game directory on another machine. We cannot see that machine's

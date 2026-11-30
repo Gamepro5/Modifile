@@ -48,6 +48,14 @@ pub struct Pack {
     pub search: SearchRules,
     #[serde(default)]
     pub running: RunningRules,
+    #[serde(default)]
+    pub online: OnlineRules,
+    /// Files and folders inside a mod folder that are the game's own, never a
+    /// mod: globs relative to the game root, like Team Fortress 2's
+    /// `tf/custom/readme.txt` and its Workshop folder. They are never offered
+    /// for adopting or moving out.
+    #[serde(default)]
+    pub game_owned: Vec<String>,
     /// Extensions treated as human-readable source. Used to decide whether a
     /// mod is auditable or merely claimed to be open source.
     #[serde(default = "default_readable")]
@@ -268,6 +276,30 @@ pub struct RunningRules {
     pub note: String,
 }
 
+/// For online games whose servers the publisher runs and polices (service
+/// games): the anti-cheat that watches them, and what to tell someone about
+/// it before mods go in.
+///
+/// Modifile cannot tell a harmless HUD from something the anti-cheat will
+/// flag; nobody outside the publisher can. So a pack for such a game says so,
+/// and the app shows it on the game's page and asks once before the first
+/// activation.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct OnlineRules {
+    /// The anti-cheat by name: `VAC`, `Easy Anti-Cheat`, `BattlEye`, …
+    #[serde(default)]
+    pub anti_cheat: Option<String>,
+    /// What is known to be fine or not for this game, in a sentence or two.
+    #[serde(default)]
+    pub note: String,
+}
+
+impl OnlineRules {
+    pub fn warns(&self) -> bool {
+        self.anti_cheat.is_some() || !self.note.trim().is_empty()
+    }
+}
+
 /// How to find mods for this game by name.
 ///
 /// There is no single index that covers every game. Modrinth is excellent for
@@ -418,11 +450,20 @@ pub struct SearchRules {
     /// lets a downloaded pack be matched to the game pack it belongs to.
     #[serde(default)]
     pub thunderstore_community: Option<String>,
+    /// GameBanana's number for this game, from its page address:
+    /// gamebanana.com/games/297 is Team Fortress 2. GameBanana needs no key.
+    #[serde(default)]
+    pub gamebanana_game_id: Option<u32>,
 }
 
 impl SearchRules {
     pub fn is_empty(&self) -> bool {
-        !self.modrinth && self.github_topics.is_empty() && self.github_terms.is_empty()
+        !self.modrinth
+            && self.github_topics.is_empty()
+            && self.github_terms.is_empty()
+            && self.curseforge_game_id.is_none()
+            && self.thunderstore_community.is_none()
+            && self.gamebanana_game_id.is_none()
     }
 }
 
@@ -560,6 +601,10 @@ pub struct InstallRule {
     /// Strip this leading path prefix before joining onto the destination.
     #[serde(default)]
     pub strip: Option<String>,
+    /// Drop this many leading folders first, whatever they are called: for
+    /// archives that wrap the mod's own folder in another one.
+    #[serde(default)]
+    pub strip_components: usize,
     /// Discard all directory structure and drop the bare file in.
     #[serde(default)]
     pub flatten: bool,
@@ -572,6 +617,11 @@ pub struct InstallRule {
     /// removed on undeploy — the profile owns it from then on.
     #[serde(default)]
     pub mutable: bool,
+    /// Put the file inside a folder of its own, named after the mod's
+    /// download. For games that load each mod as a folder (Team Fortress 2's
+    /// `custom/<name>/`) when the archive ships that folder's contents loose.
+    #[serde(default)]
+    pub wrap: bool,
     /// Matched, and deliberately not installed.
     ///
     /// Needed because matching is first-wins and the general rules carry no
@@ -831,16 +881,36 @@ impl CompiledPack {
     }
 
     /// Where one archive entry lands, relative to the target root.
-    pub fn destination_for(
+    pub fn destination_for(&self, archive_path: &str, target: &Target, rule: &InstallRule) -> Option<PathBuf> {
+        self.destination_in(archive_path, target, rule, "")
+    }
+
+    /// `destination_for`, knowing the folder a wrapping rule puts the mod in.
+    pub fn destination_in(
         &self,
         archive_path: &str,
         target: &Target,
         rule: &InstallRule,
+        folder: &str,
     ) -> Option<PathBuf> {
         let map = self.paths_for(target);
         let base = map.get(&rule.into)?;
+        // A rule that wraps puts everything under a folder named for the mod.
+        let base = if rule.wrap && !folder.is_empty() {
+            if base == "." { folder.to_string() } else { format!("{base}/{folder}") }
+        } else {
+            base.clone()
+        };
+        let base = base.as_str();
 
         let mut rel = archive_path.to_string();
+        if rule.strip_components > 0 {
+            let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
+            if parts.len() <= rule.strip_components {
+                return None;
+            }
+            rel = parts[rule.strip_components..].join("/");
+        }
         if let Some(strip) = &rule.strip {
             let strip = strip.trim_end_matches('/');
             // Prefixes can appear mid-path when authors nest their zip.
@@ -955,6 +1025,17 @@ impl CompiledPack {
         self.unpack.iter().any(|m| m.is_match(&lowered))
     }
 
+    /// Whether a path (relative to the game root, `/`-separated) is one the
+    /// pack says belongs to the game itself.
+    pub fn is_game_owned(&self, rel: &str) -> bool {
+        let rel = rel.replace('\\', "/").to_ascii_lowercase();
+        self.pack
+            .game_owned
+            .iter()
+            .filter_map(|p| compile(&p.to_ascii_lowercase()).ok())
+            .any(|m| m.is_match(&rel))
+    }
+
     pub fn is_readable(&self, file_name: &str) -> bool {
         self.has_extension(file_name, &self.pack.readable_extensions)
     }
@@ -988,7 +1069,7 @@ impl CompiledPack {
         }
         for candidate in &target.candidates {
             if let Some(expanded) = expand_env(candidate) {
-                push(PathBuf::from(expanded));
+                push(crate::paths::tidy(expanded));
             }
         }
         out

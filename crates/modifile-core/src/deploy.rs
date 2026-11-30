@@ -194,6 +194,19 @@ impl Manifest {
         self.base_dir(file.base).join(&file.rel)
     }
 
+    /// Point this record at the game's new folder, after the whole folder was
+    /// moved (another drive, a new library). Files are recorded relative to
+    /// the root, so only the root and the directories we created change; a
+    /// move keeps sizes and modification times, so the files read as ours.
+    pub fn rebase(&mut self, new_root: &Path) {
+        let old = std::mem::replace(&mut self.root, new_root.to_path_buf());
+        for dir in &mut self.created_dirs {
+            if let Ok(rel) = dir.strip_prefix(&old) {
+                *dir = new_root.join(rel);
+            }
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Option<Self>> {
         if !path.exists() {
             return Ok(None);
@@ -223,6 +236,9 @@ pub struct DeployReport {
     /// Settings that were already in the game folder and now belong to this
     /// profile. Only happens on a profile's first activation.
     pub adopted: usize,
+    /// Mod files that were already in place, identical to what we would
+    /// install, and are now tracked as ours instead of being skipped.
+    pub recognised: usize,
     /// Destination paths we refused to touch, with the reason.
     pub skipped: Vec<(PathBuf, String)>,
     pub removed: usize,
@@ -248,6 +264,21 @@ impl VerifyReport {
 /// Turn a resolved lockfile into a concrete list of files to place.
 ///
 /// Later mods win conflicts, so profile order is load order.
+/// The folder a mod gets when its pack wraps each mod in one: the download's
+/// name without its extension (`eve_hud_v430.zip` → `eve_hud_v430`), so it
+/// reads as the mod in the game folder. Letters, digits, `-`, `_` and `.`
+/// only, so no name can reach outside the folder it is put in.
+pub(crate) fn mod_folder(asset: &str, id: &crate::source::ModId) -> String {
+    let stem = Path::new(asset).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = if stem.trim().is_empty() { id.short().to_string() } else { stem };
+    let clean: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' })
+        .collect();
+    let clean = clean.trim_matches('.').to_string();
+    if clean.is_empty() { "mod".to_string() } else { clean }
+}
+
 pub fn plan(
     pack: &CompiledPack,
     target: &Target,
@@ -270,19 +301,20 @@ pub fn plan(
         };
         if !store.contains(&locked.sha256) {
             return Err(Error::NotFound(format!(
-                "{} {} is locked but not in the store — run `modifile sync` first",
+                "{} {} is locked but not in the store. Run `modifile sync` first",
                 entry.id, locked.version
             )));
         }
 
         let mod_id = entry.id.to_string();
         let mut placed = 0usize;
+        let folder = mod_folder(&locked.asset, &entry.id);
 
         for file in store.files(&locked.sha256)? {
             let Some(rule) = pack.rule_for(&file.rel, &target.id) else {
                 continue;
             };
-            let Some(rel) = pack.destination_for(&file.rel, target, rule) else {
+            let Some(rel) = pack.destination_in(&file.rel, target, rule, &folder) else {
                 continue;
             };
 
@@ -451,6 +483,45 @@ fn still_ours(path: &Path, record: &ManifestFile) -> bool {
     meta.len() == record.size && mtime_ms(path) == record.mtime_ms
 }
 
+/// Are these two files byte for byte the same? Sizes first, so a mismatch
+/// costs one stat; the read only happens for a file that could be identical.
+pub(crate) fn same_contents(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+    let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+        return false;
+    };
+    if !ma.is_file() || !mb.is_file() || ma.len() != mb.len() {
+        return false;
+    }
+    let (Ok(fa), Ok(fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
+        return false;
+    };
+    let (mut ra, mut rb) = (std::io::BufReader::new(fa), std::io::BufReader::new(fb));
+    let (mut ba, mut bb) = ([0u8; 64 * 1024], [0u8; 64 * 1024]);
+    loop {
+        let Ok(n) = ra.read(&mut ba) else { return false };
+        if n == 0 {
+            // Same length, so the other is at its end too.
+            return true;
+        }
+        if rb.read_exact(&mut bb[..n]).is_err() || ba[..n] != bb[..n] {
+            return false;
+        }
+    }
+}
+
+/// Record a file already on disk as ours, as it is right now.
+fn adopt(path: &Path, rel: &Path, base: Base, store_sha: &str, mod_id: &str) -> ManifestFile {
+    ManifestFile {
+        rel: rel.to_path_buf(),
+        base,
+        store_sha: store_sha.to_string(),
+        size: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+        mtime_ms: mtime_ms(path),
+        mod_id: mod_id.to_string(),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Apply / revert
 // ---------------------------------------------------------------------------
@@ -542,6 +613,14 @@ pub fn apply(
                 Some(record) if record.store_sha != planned.store_sha => {
                     report.skipped.retain(|(rel, _)| rel != &planned.rel);
                 }
+                // Ours, same build, and byte for byte what we would install:
+                // only its timestamp moved (copied, restored from a backup).
+                // Not a change worth reporting; track it as it is now.
+                Some(record) if !force && same_contents(&dst, &planned.src) => {
+                    report.skipped.retain(|(rel, _)| rel != &planned.rel);
+                    files.push(adopt(&dst, &record.rel, record.base, &record.store_sha, &record.mod_id));
+                    continue;
+                }
                 // Ours, same build. Leave it — revert has already said why —
                 // but keep tracking it.
                 Some(record) if !force => {
@@ -549,10 +628,20 @@ pub fn apply(
                     continue;
                 }
                 Some(_) => {}
+                // Not ours, but exactly the file this mod installs here: the
+                // game folder was moved or restored, or the mod was put in by
+                // hand or by another manager. Nothing would change by
+                // replacing it, so it becomes ours where it stands and comes
+                // out again on deactivate like any other.
+                None if !force && same_contents(&dst, &planned.src) => {
+                    report.recognised += 1;
+                    files.push(adopt(&dst, &planned.rel, planned.base, &planned.store_sha, &planned.mod_id));
+                    continue;
+                }
                 None if !force => {
                     report.skipped.push((
                         planned.rel.clone(),
-                        "a file is already there and we did not put it there".to_string(),
+                        "a different file is already there and we did not put it there".to_string(),
                     ));
                     continue;
                 }
@@ -881,23 +970,29 @@ mod tests {
             launch: Default::default(),
             search: Default::default(),
             running: Default::default(),
+            online: Default::default(),
+            game_owned: Vec::new(),
             install: vec![
                 InstallRule {
                     pattern: "**/*.dll".into(),
                     into: "plugins".into(),
                     strip: None,
+                    strip_components: 0,
                     flatten: true,
                     targets: None,
                     mutable: false,
+                    wrap: false,
                     skip: false,
                 },
                 InstallRule {
                     pattern: "**/*.cfg".into(),
                     into: "config".into(),
                     strip: None,
+                    strip_components: 0,
                     flatten: true,
                     targets: None,
                     mutable: true,
+                    wrap: false,
                     skip: false,
                 },
             ],
@@ -1082,6 +1177,81 @@ mod tests {
         assert!(report.skipped.is_empty(), "{:?}", report.skipped);
 
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_file_already_there_and_identical_becomes_ours() {
+        let root = std::env::temp_dir().join(format!("modifile-recognise-{}", crate::paths::now_millis()));
+        let store = root.join("store");
+        let game = root.join("game");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::create_dir_all(game.join("Interface/AddOns/Same")).unwrap();
+        std::fs::create_dir_all(game.join("Interface/AddOns/Other")).unwrap();
+        let same_src = store.join("same.lua");
+        let other_src = store.join("other.lua");
+        std::fs::write(&same_src, b"print('the addon')").unwrap();
+        std::fs::write(&other_src, b"print('the version we install')").unwrap();
+        // Put there by hand (or by another manager): one identical, one not.
+        std::fs::write(game.join("Interface/AddOns/Same/same.lua"), b"print('the addon')").unwrap();
+        std::fs::write(game.join("Interface/AddOns/Other/other.lua"), b"print('somebody else's build')").unwrap();
+
+        let file = |rel: &str, src: &Path| PlannedFile {
+            rel: PathBuf::from(rel),
+            base: Base::Game,
+            src: src.to_path_buf(),
+            size: std::fs::metadata(src).unwrap().len(),
+            mod_id: "curseforge:addon".into(),
+            store_sha: "sha".into(),
+            mutable: false,
+        };
+        let plan = Plan {
+            game: "wow".into(),
+            target: "client".into(),
+            root: game.clone(),
+            instance: None,
+            files: vec![
+                file("Interface/AddOns/Same/same.lua", &same_src),
+                file("Interface/AddOns/Other/other.lua", &other_src),
+            ],
+            conflicts: vec![],
+            empty_mods: vec![],
+            missing_loader: None,
+        };
+
+        let (manifest, report) = apply(&plan, None, &store, "main", false).unwrap();
+        assert_eq!(report.recognised, 1);
+        assert_eq!(report.linked, 0);
+        assert_eq!(report.skipped.len(), 1, "{:?}", report.skipped);
+        assert_eq!(report.skipped[0].0, PathBuf::from("Interface/AddOns/Other/other.lua"));
+        assert_eq!(manifest.files.len(), 1);
+        assert!(verify(&manifest).is_clean(), "the recognised file is intact as recorded");
+
+        // Ours now: activating again is quiet, and deactivating takes it out.
+        let (again, report) = apply(&plan, Some(&manifest), &store, "main", false).unwrap();
+        assert_eq!(report.skipped.len(), 1, "only the different file: {:?}", report.skipped);
+        let mut out = DeployReport::default();
+        assert_eq!(revert(&again, &mut out, false).unwrap(), 1);
+        assert!(!game.join("Interface/AddOns/Same/same.lua").exists());
+        assert!(game.join("Interface/AddOns/Other/other.lua").exists(), "never ours, never touched");
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn same_contents_compares_bytes_not_just_sizes() {
+        let dir = std::env::temp_dir().join(format!("modifile-same-{}", crate::paths::now_millis()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b, c) = (dir.join("a"), dir.join("b"), dir.join("c"));
+        let big: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let mut changed = big.clone();
+        changed[150_000] ^= 1;
+        std::fs::write(&a, &big).unwrap();
+        std::fs::write(&b, &big).unwrap();
+        std::fs::write(&c, &changed).unwrap();
+        assert!(same_contents(&a, &b));
+        assert!(!same_contents(&a, &c), "same size, one byte apart");
+        assert!(!same_contents(&a, &dir.join("missing")));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
