@@ -449,8 +449,31 @@ it has to start with a digit or a `v`.
 Bundled packs: **World of Warcraft** (retail, Classic Era, progression Classic,
 Forever),
 **Valheim** (client + dedicated server), **Minecraft** (client + dedicated
-server), **R.E.P.O.**, **Team Fortress 2**. Adding a game means writing a TOML
-file, not recompiling.
+server), **R.E.P.O.**, **Team Fortress 2**, **The Sims 4**. Adding a game means
+writing a TOML file, not recompiling.
+
+### The Sims 4
+
+The Sims 4 reads mods from `Documents\Electronic Arts\The Sims 4\Mods`, not from
+where the game is installed, so that user folder is the one Modifile manages,
+for the EA app and Steam alike. It is found through Windows' own record of
+where Documents is, so a Documents folder moved to OneDrive or another drive is
+found too. Every profile shares the one Mods folder: Activate and Deactivate
+swap them, as with World of Warcraft. Saves, Tray (the library) and
+`localthumbcache.package` are never touched, and nothing installs into them.
+
+The game ignores a script mod (`.ts4script`) more than one folder deep inside
+Mods, and a `.package` more than five deep, without any message. The pack's
+install rules keep every file within those limits, whatever shape the archive
+is.
+
+Modifile never changes the game's settings. Mods stay switched off until you
+tick **Enable Custom Content and Mods** and **Script Mods Allowed** under Game
+Options → Other and restart the game, and the game switches them off again
+after some patches. Mods come from CurseForge, which needs your own CurseForge
+key (Settings → Sources). A script mod is compiled Python that runs with no
+sandbox, so one that publishes no source code is refused unless you allow
+that in Settings.
 
 ### Online games and anti-cheat
 
@@ -565,6 +588,11 @@ dir    = "Valheim dedicated server"   # under steamapps/common
 
 Steam libraries are discovered by parsing `libraryfolders.vdf`, so a game on a
 second drive is found without configuration.
+
+In `candidates`, `${VAR}` is an environment variable, and a guess naming one
+that is not set is skipped. `${DOCUMENTS}` is the exception: it is the user's
+Documents folder as the OS records it, which follows a move to OneDrive or
+another drive where `${USERPROFILE}/Documents` would not.
 
 `unpack` is declared rather than sniffed on purpose: a Minecraft `.jar` is a zip
 that must be installed **unopened**, and file magic cannot tell you that. What

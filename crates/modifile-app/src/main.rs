@@ -1118,6 +1118,17 @@ async fn add_mod(
     for (id, why) in &outcome.missing {
         say(&app, "warn", format!("required library {} could not be added: {why}", id.display()));
     }
+    for (wanted, have) in &outcome.reused {
+        say(
+            &app,
+            "good",
+            format!(
+                "{} is already in the profile as {}, so it was not added a second time",
+                wanted.display(),
+                have.display()
+            ),
+        );
+    }
     Ok(outcome)
 }
 
@@ -1584,6 +1595,7 @@ async fn foreign_resolve(
     let engine = state.engine.read().await;
     let pack = pack_of(&engine, &game)?;
     let mut profile = load_profile(&state.paths, &game, &name)?;
+    refuse_while_running(&engine, pack, &profile)?;
     let lock_path = state.paths.lock_file(&profile.id());
     let mut lock = Lock::load(&lock_path).map_err(err)?;
     let site = engine
@@ -1695,6 +1707,14 @@ async fn play(app: AppHandle, state: State<'_, App>, game: String, name: String)
             .map_err(err)?;
     }
     let method = engine.play(pack, &profile, &site.target, &root).map_err(err)?;
+    // What the mod folders hold as the game starts, so anything a mod adds
+    // while it runs is caught before the next start. Not fatal: the game is
+    // already on its way.
+    if let Some(dir) = site.dir.as_deref() {
+        if let Err(e) = engine.record_launch(pack, &profile, &site.target, dir) {
+            say(&app, "warn", format!("could not note what is in the mods folder: {e}"));
+        }
+    }
     let how = method.describe();
     say(&app, "good", format!("Starting {}: {how}", profile.name));
     Ok(how)
@@ -1914,6 +1934,97 @@ async fn profile_running(state: State<'_, App>, game: String, name: String) -> R
     Ok(running_in(&engine, pack, &profile))
 }
 
+/// Everything about a profile's mods that will stop them loading, or that
+/// is there and should not be.
+#[derive(Serialize)]
+struct HealthView {
+    duplicates: Vec<modifile_core::health::Duplicate>,
+    missing: Vec<modifile_core::health::Missing>,
+    /// Files in the mod folders that are not part of the profile. Before
+    /// this, a profile with a folder of its own was never looked at, so a
+    /// jar left behind (or dropped in by another mod) stayed there unseen.
+    strays: Vec<ForeignSite>,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn profile_health(state: State<'_, App>, game: String, name: String) -> Res<HealthView> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    let lock = Lock::load(&state.paths.lock_file(&profile.id())).map_err(err)?;
+    let health = engine.health(pack, &profile, &lock);
+    let strays = strays(&engine, pack, &profile, &lock, None);
+    Ok(HealthView { duplicates: health.duplicates, missing: health.missing, strays })
+}
+
+/// Files in this profile's mod folders that are not the profile's: in its
+/// own folder always, and in a shared game folder while it is the profile
+/// installed there (otherwise everything in it is someone else's, which
+/// activating asks about). `kind` narrows it to client or server folders.
+fn strays(
+    engine: &Engine,
+    pack: &modifile_core::pack::CompiledPack,
+    profile: &Profile,
+    lock: &Lock,
+    kind: Option<TargetKind>,
+) -> Vec<ForeignSite> {
+    let mut out = Vec::new();
+    for site in engine.sites(pack, profile) {
+        if kind.is_some_and(|k| site.target.kind != k) {
+            continue;
+        }
+        let installed_here = engine
+            .manifest(pack.id(), &site.target.id)
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.active && m.profile == profile.name && m.instance.is_none());
+        if !site.is_own() && !installed_here {
+            continue;
+        }
+        let Some(root) = site.dir.clone() else { continue };
+        let Ok(items) = engine.foreign_items(pack, profile, lock, &site.target, &root) else {
+            continue;
+        };
+        if !items.is_empty() {
+            out.push(ForeignSite {
+                target: site.target.id.clone(),
+                target_name: site.target.name.clone(),
+                root: root.display().to_string(),
+                items,
+            });
+        }
+    }
+    out
+}
+
+/// Before starting the game: files in its mod folders that this profile did
+/// not put there. Asked every time, because a mod can add files while the
+/// game runs, and they would load on the next start.
+#[tauri::command(rename_all = "snake_case")]
+async fn launch_check(state: State<'_, App>, game: String, name: String) -> Res<Vec<ForeignSite>> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    let lock = Lock::load(&state.paths.lock_file(&profile.id())).map_err(err)?;
+    Ok(strays(&engine, pack, &profile, &lock, Some(TargetKind::Client)))
+}
+
+/// The mods that would stop loading if these were removed or turned off.
+#[tauri::command(rename_all = "snake_case")]
+async fn removal_impact(
+    state: State<'_, App>,
+    game: String,
+    name: String,
+    ids: Vec<String>,
+) -> Res<Vec<modifile_core::health::Broken>> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    let lock = Lock::load(&state.paths.lock_file(&profile.id())).map_err(err)?;
+    let ids: Vec<ModId> = ids.iter().map(|i| i.parse()).collect::<Result<_, _>>().map_err(err)?;
+    Ok(engine.removal_impact(pack, &profile, &lock, &ids))
+}
+
 /// The order games are shown in, as dragged: every game id, first to last.
 #[tauri::command(rename_all = "snake_case")]
 async fn set_game_order(state: State<'_, App>, order: Vec<String>) -> Res<()> {
@@ -2015,7 +2126,7 @@ async fn search(
                     source: a.id.kind.label(),
                     popularity: a.own_popularity(),
                     installable: a.installable,
-                    web_url: a.id.web_url(),
+                    web_url: a.page_url(),
                 })
                 .collect(),
             title: h.label(),
@@ -2592,6 +2703,9 @@ fn main() {
             set_game_pinned,
             set_game_order,
             profile_running,
+            profile_health,
+            removal_impact,
+            launch_check,
             other_profiles,
             inspect_other_profile,
             migrate_profile,

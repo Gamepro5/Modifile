@@ -12,6 +12,14 @@
     go({ page: "profile", game: game.id, name: profile.name, tab });
 
   async function play() {
+    // Files the profile did not put in the mods folder are dealt with on
+    // the profile's page before anything starts.
+    const found = await api.launchCheck(game.id, profile.name).catch(() => []);
+    if (found.length) {
+      open();
+      toast("warn", "There are files in the mods folder that aren't part of this profile. Press Play here to see them before the game starts.", 10000);
+      return;
+    }
     const how = await run(`play-${game.id}/${profile.name}`, "Starting the game", () => api.play(game.id, profile.name));
     if (how) toast("good", `Starting: ${how}`);
   }

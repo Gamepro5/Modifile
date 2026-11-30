@@ -42,6 +42,10 @@ pub struct AddOutcome {
     pub missing: Vec<(ModId, String)>,
     /// Mods already in the profile that a new one says it cannot run with.
     pub conflicts: Vec<(ModId, ModId)>,
+    /// Required libraries the profile already had from another site: the
+    /// library asked for, and the copy that stands in for it. Not added, so
+    /// the game does not get two of the same mod.
+    pub reused: Vec<(ModId, ModId)>,
 }
 
 /// Whether one mod has a build for a given game version and loader.
@@ -247,6 +251,9 @@ impl Engine {
             .collect();
         let has_both = !client_ids.is_empty() && !server_ids.is_empty();
 
+        // What the installed mods call themselves, read only once a library
+        // from another site turns up.
+        let mut installed: Option<std::collections::HashMap<ModId, Vec<crate::modmeta::ModMeta>>> = None;
         let mut queue: Vec<(ModId, Option<ModId>)> = vec![(id, None)];
         // A dependency graph can be wide; it should not be infinite.
         let mut budget = 64usize;
@@ -275,6 +282,29 @@ impl Engine {
                     }
                 }
                 continue;
+            }
+
+            // A library the profile already has, from another site.
+            if let Some(parent) = &parent {
+                if profile.mods.iter().any(|m| m.id.kind != id.kind) {
+                    let metas = match &installed {
+                        Some(m) => m,
+                        None => {
+                            let lock = crate::profile::Lock::load(&self.paths.lock_file(&profile.id()))
+                                .unwrap_or_default();
+                            installed.insert(self.mod_metas(profile, &lock))
+                        }
+                    };
+                    if let Some(have) = self.same_mod_elsewhere(pack, profile, metas, &id).await {
+                        if let Some(existing) = profile.mods.iter_mut().find(|m| m.id == have) {
+                            if !existing.required_by.contains(parent) {
+                                existing.required_by.push(parent.clone());
+                            }
+                        }
+                        out.reused.push((id, have));
+                        continue;
+                    }
+                }
             }
 
             let release = match self.best_release(pack, profile, &id).await {
@@ -480,18 +510,25 @@ impl Engine {
         }
 
         if let Some(cf) = &self.curseforge {
-            let numeric: Vec<(u64, &ModId)> = profile
-                .mods
-                .iter()
-                .map(|m| &m.id)
-                .filter(|id| id.kind == SourceKind::CurseForge)
-                .filter_map(|id| id.repo.parse::<u64>().ok().map(|n| (n, id)))
-                .collect();
+            // Ids by name (from a pasted link or a modpack) are looked up one
+            // by one; there are rarely more than a few, and without this they
+            // had no title and a page link that went nowhere.
+            let mut numeric: Vec<(u64, &ModId)> = Vec::new();
+            for id in profile.mods.iter().map(|m| &m.id).filter(|id| id.kind == SourceKind::CurseForge) {
+                match id.repo.parse::<u64>() {
+                    Ok(n) => numeric.push((n, id)),
+                    Err(_) => {
+                        if let Ok(n) = cf.numeric_id(id, pack.pack.search.curseforge_game_id).await {
+                            numeric.push((n, id));
+                        }
+                    }
+                }
+            }
             if !numeric.is_empty() {
                 let ids: Vec<u64> = numeric.iter().map(|(n, _)| *n).collect();
                 if let Ok(found) = cf.mods_by_id(&ids).await {
                     for wire in found {
-                        if let Some((_, id)) = numeric.iter().find(|(n, _)| *n == wire.id) {
+                        for (_, id) in numeric.iter().filter(|(n, _)| *n == wire.id) {
                             out.insert(
                                 id.to_string(),
                                 Summary {
@@ -500,6 +537,7 @@ impl Engine {
                                     icon_url: wire.logo.as_ref().and_then(|l| l.small()),
                                     sides: Default::default(),
                                     summary: wire.summary.clone(),
+                                    web_url: wire.links.as_ref().and_then(|l| l.page()),
                                 },
                             );
                         }
@@ -510,7 +548,6 @@ impl Engine {
 
         // Thunderstore and the git forges name things readably already; a
         // title made from the id is as good as a request would get.
-        let _ = pack;
         for entry in &profile.mods {
             let key = entry.id.to_string();
             if out.contains_key(&key) {
@@ -528,6 +565,7 @@ impl Engine {
                         icon_url: None,
                         sides: Default::default(),
                         summary: String::new(),
+                        web_url: None,
                     },
                 );
             }

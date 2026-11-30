@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { api, bytes, type ModRow, type ProfileView, type Summary, type SyncResult, type VersionRow } from "./api";
+  import { api, bytes, type Broken, type Health, type ModRow, type ProfileView, type Summary, type SyncResult, type VersionRow } from "./api";
   import { run, toast, openLink, contextMenu, copyText, openImages, blockedByGame, type Progress } from "./state.svelte";
   import ProgressBar from "./ProgressBar.svelte";
+  import Modal from "./Modal.svelte";
   import Icon from "./Icon.svelte";
   import Thumb from "./Thumb.svelte";
 
@@ -38,6 +39,9 @@
 
   const hasServer = $derived(view.sites.some((s) => s.kind === "server") || !!view.server_target);
   const title = (m: ModRow) => summaries[m.id]?.title || m.fallback_title;
+  // The site's own address for the page when it gave one: a CurseForge page
+  // cannot be spelled from the mod's id.
+  const page = (m: ModRow) => summaries[m.id]?.web_url || m.web_url;
   const problem = (m: ModRow) => m.enabled && !m.downloaded;
   const failedIds = $derived(new Set(lastSync?.outcomes.filter((o) => o.kind === "failed" || o.kind === "waiting").map((o) => o.id) ?? []));
 
@@ -85,8 +89,69 @@
     selected = next;
   }
 
+  // What the mod files say is wrong with the profile: the same mod twice,
+  // requirements nothing provides, files in the mods folder that are not the
+  // profile's. Looked at again whenever the profile changes.
+  let health = $state<Health | null>(null);
+  $effect(() => {
+    const { game, name } = view;
+    void view.mods;
+    api.profileHealth(game, name).then((h) => (health = h)).catch(() => (health = null));
+  });
+  const strayItems = $derived(health?.strays.flatMap((s) => s.items.map((i) => ({ site: s, item: i }))) ?? []);
+  const injectedCount = $derived(strayItems.filter((s) => s.item.appeared_while_playing).length);
+  const problemCount = $derived((health?.duplicates.length ?? 0) + (health?.missing.length ?? 0) + strayItems.length);
+  const nameOf = (id: string) => {
+    const m = view.mods.find((x) => x.id === id);
+    return m ? title(m) : id;
+  };
+
+  async function resolveStrays(adopt: boolean) {
+    if (!health || blockedByGame(view.game, view.name)) return;
+    for (const site of health.strays) {
+      const rels = site.items.map((i) => i.rel);
+      const report = await run("mods-edit", adopt ? "Adding them to the profile" : "Moving them out", () =>
+        api.foreignResolve(view.game, view.name, site.target, rels, adopt),
+      );
+      if (!report) return;
+      if (!adopt) toast("good", `Moved ${rels.length} file(s) out of the mods folder into Modifile's data folder. Nothing was deleted.`, 9000);
+    }
+    onchange();
+    if (adopt) ondownload();
+  }
+
+  /// A removal or switch-off that would leave other mods without something
+  /// they need, held until the user says what to do.
+  let breaking = $state<{ ids: string[]; remove: boolean; broken: Broken[] } | null>(null);
+
+  /// Ask first when taking these out would stop other mods loading.
+  async function wouldBreak(ids: string[], remove: boolean): Promise<boolean> {
+    let broken: Broken[] = [];
+    try {
+      broken = await api.removalImpact(view.game, view.name, ids);
+    } catch {
+      return false; // not knowing must not block the change
+    }
+    if (!broken.length) return false;
+    breaking = { ids, remove, broken };
+    return true;
+  }
+
+  async function confirmBreaking(alsoDependents: boolean) {
+    if (!breaking) return;
+    const { ids, remove: removing, broken } = breaking;
+    breaking = null;
+    const all = alsoDependents ? [...new Set([...ids, ...broken.map((b) => b.id)])] : ids;
+    if (removing) await doRemove(all);
+    else await doSetEnabled(all, false);
+  }
+
   async function setEnabled(ids: string[], on: boolean) {
     if (blockedByGame(view.game, view.name)) return;
+    if (!on && (await wouldBreak(ids, false))) return;
+    await doSetEnabled(ids, on);
+  }
+  async function doSetEnabled(ids: string[], on: boolean) {
     await run("mods-edit", on ? "Enabling" : "Disabling", () => api.setEnabled(view.game, view.name, ids, on));
     onchange();
     if (on) ondownload();
@@ -98,6 +163,10 @@
   }
   async function remove(ids: string[]) {
     if (blockedByGame(view.game, view.name)) return;
+    if (await wouldBreak(ids, true)) return;
+    await doRemove(ids);
+  }
+  async function doRemove(ids: string[]) {
     const orphans = await run("mods-edit", "Removing", () => api.removeMods(view.game, view.name, ids));
     if (orphans === undefined) return;
     selected = new Set();
@@ -119,7 +188,7 @@
         ? []
         : [
             { label: "Show details", icon: "list", run: () => (focus = m.id) },
-            { label: "Open the mod's page", icon: "external", disabled: !m.web_url, run: () => openLink(m.web_url) },
+            { label: "Open the mod's page", icon: "external", disabled: !page(m), run: () => openLink(page(m)) },
             { label: "Choose a version…", icon: "pin", disabled: m.manual, run: () => openVersions(m.id) },
             null,
           ]),
@@ -233,6 +302,60 @@
       </div>
     {/if}
 
+    {#if health && problemCount}
+      <div class="problems" class:bad={injectedCount > 0}>
+        <div class="row"><Icon name="alert" size={20} /><b>{problemCount === 1 ? "1 problem" : `${problemCount} problems`} with this profile's mods</b></div>
+
+        {#if strayItems.length}
+          <div class="problem">
+            <div class="grow col" style="gap:3px;min-width:0">
+              {#if injectedCount}
+                <span><b>A mod added {injectedCount === 1 ? "a file" : `${injectedCount} files`} to the mods folder while the game was running.</b>
+                  Installing other mods behind your back is what malware does, whatever the reason. They load next time the game starts.</span>
+              {:else}
+                <span><b>{strayItems.length === 1 ? "A file" : `${strayItems.length} files`} in the mods folder {strayItems.length === 1 ? "isn't" : "aren't"} part of this profile.</b>
+                  Modifile didn't put {strayItems.length === 1 ? "it" : "them"} there.</span>
+              {/if}
+              {#each strayItems as { item } (item.rel)}
+                <span class="small ellipsis">
+                  <code>{item.name}</code>
+                  {#if item.suspect}<span class="bad-text"> put there by <b>{item.suspect}</b> (named in <code>{item.evidence}</code>)</span>
+                  {:else if item.appeared_while_playing}<span class="bad-text"> added while the game was running</span>{/if}
+                </span>
+              {/each}
+            </div>
+            <div class="col actions">
+              <button class="small primary" onclick={() => resolveStrays(false)}>Move out</button>
+              <button class="small" onclick={() => resolveStrays(true)}>Add to profile</button>
+            </div>
+          </div>
+        {/if}
+
+        {#each health.duplicates as dup (dup.mod_id + dup.copies.map((c) => c.id).join())}
+          <div class="problem">
+            <span class="grow">
+              <b>{dup.name} is in this profile {dup.copies.length === 2 ? "twice" : `${dup.copies.length} times`}</b>:
+              {dup.copies.map((c) => `${nameOf(c.id)} ${c.version} from ${c.id.split(":")[0]}`).join(", ")}.
+              The game can load only one copy.
+            </span>
+            <button class="small" onclick={() => remove(dup.copies.slice(1).map((c) => c.id))}>
+              Keep the {dup.copies[0].id.split(":")[0]} copy
+            </button>
+          </div>
+        {/each}
+
+        {#each health.missing as gap (gap.id)}
+          <div class="problem">
+            <span class="grow">
+              <b>{nameOf(gap.id)} needs {gap.needs.join(", ")}</b>, which nothing in this profile provides, so it won't load.
+            </span>
+            <button class="small" onclick={onadd}>Find it</button>
+            <button class="small" onclick={() => setEnabled([gap.id], false)}>Turn it off</button>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
     <div class="toolbar">
       <div class="search"><Icon name="search" size={18} /><input bind:value={text} placeholder="Filter mods" /></div>
       <div class="filters">
@@ -333,7 +456,7 @@
         <div class="col grow" style="gap:5px">
           <h2 class="ellipsis">{title(current)}</h2>
           <span class="small muted">{current.source} · <code>{current.id}</code></span>
-          {#if current.web_url}<button class="link small" onclick={() => openLink(current!.web_url)}>Open page <Icon name="external" size={14} /></button>{/if}
+          {#if page(current)}<button class="link small" onclick={() => openLink(page(current!))}>Open page <Icon name="external" size={14} /></button>{/if}
         </div>
       </div>
       {#if s?.summary}<p class="small muted">{s.summary}</p>{/if}
@@ -417,7 +540,42 @@
   </aside>
 </div>
 
+{#if breaking}
+  {@const what = breaking.ids.length === 1 ? nameOf(breaking.ids[0]) : `these ${breaking.ids.length} mods`}
+  <Modal title={breaking.remove ? `Removing ${what} breaks other mods` : `Turning off ${what} breaks other mods`} onclose={() => (breaking = null)} width={640}>
+    <p>
+      {breaking.broken.length === 1 ? "This mod needs" : `These ${breaking.broken.length} mods need`}
+      {breaking.ids.length === 1 ? "it" : "them"}, and won't load without {breaking.ids.length === 1 ? "it" : "them"}:
+    </p>
+    <div class="broken scroll">
+      {#each breaking.broken as b (b.id)}
+        <div class="small">
+          <b>{nameOf(b.id)}</b>
+          {#if breaking.ids.length > 1}<span class="muted"> needs {b.needs.map(nameOf).join(", ")}</span>{/if}
+        </div>
+      {/each}
+    </div>
+    {#snippet footer()}
+      <button class="ghost" onclick={() => (breaking = null)}>Cancel</button>
+      <span class="grow"></span>
+      <button onclick={() => confirmBreaking(false)}>{breaking!.remove ? "Remove" : "Turn off"} anyway</button>
+      <button class="primary" onclick={() => confirmBreaking(true)}>
+        {breaking!.remove ? "Remove" : "Turn off"} {breaking!.broken.length === 1 ? "that one" : `those ${breaking!.broken.length}`} too
+      </button>
+    {/snippet}
+  </Modal>
+{/if}
+
 <style>
+  .problems {
+    margin: 15px 20px 0; padding: 12px 15px; border-radius: var(--radius);
+    background: var(--warn-dim); border: 1px solid #5a4a22; display: flex; flex-direction: column; gap: 10px;
+  }
+  .problems.bad { background: var(--bad-dim); border-color: #5e2c2a; }
+  .problem { display: flex; align-items: flex-start; gap: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+  .problem .actions { gap: 6px; flex: none; }
+  .bad-text { color: var(--bad); }
+  .broken { max-height: 260px; display: flex; flex-direction: column; gap: 4px; }
   .iconbtn { padding: 0; border: none; background: none; flex: none; cursor: zoom-in; }
   .iconbtn:disabled { cursor: default; opacity: 1; }
   .split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 450px; }

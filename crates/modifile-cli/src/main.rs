@@ -902,7 +902,39 @@ fn cmd_play(
         println!("{} file(s) placed in this profile's own folder.", report.linked);
     }
 
+    // A file a mod wrote into the mods folder while the game last ran would
+    // load now. Refuse until someone decides about it.
+    let mods_root = engine
+        .site(pack, &profile, &chosen.id)
+        .and_then(|s| s.dir.clone())
+        .unwrap_or_else(|| root.clone());
+    let injected: Vec<_> = engine
+        .foreign_items(pack, &profile, &lock, &chosen, &mods_root)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| i.appeared_while_playing)
+        .collect();
+    if !injected.is_empty() {
+        let lines: Vec<String> = injected
+            .iter()
+            .map(|i| match (&i.suspect, &i.evidence) {
+                (Some(who), Some(file)) => format!("  {}  (put there by {who}, named in {file})", i.rel),
+                _ => format!("  {}", i.rel),
+            })
+            .collect();
+        return Err(modifile_core::Error::other(format!(
+            "these appeared in {} while the game last ran, and Modifile did not put them there. \
+             A mod installing other mods is doing what malware does. Move them out (or add them \
+             to the profile if you put them there) before playing:\n{}",
+            mods_root.display(),
+            lines.join("\n")
+        )));
+    }
+
     let method = engine.play(pack, &profile, &chosen, &root)?;
+    if let Err(e) = engine.record_launch(pack, &profile, &chosen, &mods_root) {
+        eprintln!("warning: could not note what is in the mods folder: {e}");
+    }
     println!("Starting {}: {}.", chosen.name, method.describe());
     println!();
     println!(
@@ -2666,6 +2698,31 @@ fn cmd_verify(engine: &Engine, name: &str) -> Result<()> {
              `modifile repair {name}` checksums the stored copies, re-downloads anything \
              damaged, and puts the recorded versions back."
         );
+    }
+
+    // What the mod files themselves say: the same mod twice, and mods whose
+    // requirements nothing in the profile provides.
+    let health = engine.health(pack, &profile, &lock);
+    if !health.duplicates.is_empty() || !health.missing.is_empty() {
+        println!();
+    }
+    for dup in &health.duplicates {
+        let copies: Vec<String> = dup
+            .copies
+            .iter()
+            .map(|c| format!("{} {}", c.id, c.version))
+            .collect();
+        println!("  twice     {} ({}): {}", dup.name, dup.mod_id, copies.join(", "));
+        for extra in dup.copies.iter().skip(1) {
+            println!("            remove with `modifile rm {name} {}`", extra.id);
+        }
+    }
+    for gap in &health.missing {
+        println!("  needs     {} ({}) needs {}, which nothing in the profile provides", gap.name, gap.id, gap.needs.join(", "));
+    }
+    if !health.duplicates.is_empty() {
+        println!();
+        println!("A mod listed twice is loaded once at most: Fabric picks one copy, Forge and NeoForge refuse to start.");
     }
     Ok(())
 }

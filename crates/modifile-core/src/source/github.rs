@@ -262,6 +262,7 @@ impl GitHub {
                     author: owner.map(|o| o.login),
                     updated: item.pushed_at,
                     also: Vec::new(),
+                    page: None,
                 });
             }
         }
@@ -299,6 +300,7 @@ impl GitHub {
                         author: owner.map(|o| o.login),
                         updated: item.pushed_at,
                         also: Vec::new(),
+                        page: None,
                     });
                 }
             }
