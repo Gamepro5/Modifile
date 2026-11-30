@@ -25,7 +25,11 @@
 
   let logOpen = $state(false);
   let dragging = $state(false);
+  // The update banner: which version you are on, and one you hid for now.
+  let appVersion = $state("");
+  let hiddenUpdate = $state<string | null>(null);
   onMount(() => {
+    api.settings().then((s) => (appVersion = s.version)).catch(() => {});
     // The game list arriving means the page, its script and the backend all
     // work; CI's smoke test waits for exactly that (no-op outside CI).
     refreshGames().then(() => {
@@ -130,6 +134,34 @@
   </nav>
 
   <main>
+    {#if ui.appUpdated}
+      <div class="update-banner ready" role="status">
+        <Icon name="check" size={22} />
+        <div class="grow">
+          <b>Modifile {ui.appUpdated} is installed.</b>
+          <span>Restart to start using it. This window is still the old version.</span>
+        </div>
+        <button class="primary" onclick={() => api.relaunch().catch((e) => toast("error", String(e)))}>
+          <Icon name="refresh" size={18} />Restart now
+        </button>
+      </div>
+    {:else if ui.appUpdate && hiddenUpdate !== ui.appUpdate.version}
+      {@const u = ui.appUpdate}
+      <div class="update-banner" role="status">
+        <Icon name="download" size={22} />
+        <div class="grow">
+          <b>Modifile {u.version} is out.</b>
+          <span>You have {appVersion || "an older version"}. Updating takes a moment, and your profiles and mods stay as they are.</span>
+        </div>
+        <button class="ghost" onclick={() => openLink(u.web_url)}>What's new <Icon name="external" size={14} /></button>
+        <button class="primary" onclick={installAppUpdate} disabled={isBusy("app-update")}>
+          {#if isBusy("app-update")}<div class="spinner"></div>Updating…{:else}<Icon name="download" size={18} />Update now{/if}
+        </button>
+        <button class="ghost icon" title="Hide until next time Modifile opens" onclick={() => (hiddenUpdate = u.version)}>
+          <Icon name="x" size={18} />
+        </button>
+      </div>
+    {/if}
     <div class="page">
       {#if ui.loading}
         <div class="empty"><div class="spinner"></div></div>
@@ -166,15 +198,10 @@
         <span class="faint">Ready</span>
       {/if}
       <span class="grow"></span>
-      {#if ui.appUpdated}
-        <button class="small primary" onclick={() => api.relaunch().catch((e) => toast("error", String(e)))}
-          title="Modifile {ui.appUpdated} is installed; this window is still the old version">
-          <Icon name="refresh" size={16} />Restart to use {ui.appUpdated}
-        </button>
-      {:else if ui.appUpdate}
-        <button class="small" onclick={installAppUpdate} disabled={isBusy("app-update")}
-          title="Downloaded from GitHub and checked against its published SHA-256 before anything is replaced">
-          <Icon name="download" size={16} />{isBusy("app-update") ? "Updating…" : `Update to Modifile ${ui.appUpdate.version}`}
+      {#if ui.appUpdate && hiddenUpdate === ui.appUpdate.version && !ui.appUpdated}
+        <!-- The banner was hidden; the update is still a click away here. -->
+        <button class="small" onclick={() => (hiddenUpdate = null)}>
+          <Icon name="download" size={16} />Modifile {ui.appUpdate.version} is out
         </button>
       {/if}
       <button class="ghost small" data-tour="activity" onclick={() => (logOpen = !logOpen)}>
@@ -264,6 +291,20 @@
   }
 
   main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .update-banner {
+    flex: none; display: flex; align-items: center; gap: 16px;
+    padding: 14px 20px 14px 24px;
+    background: linear-gradient(90deg, var(--accent-dim), color-mix(in srgb, var(--accent-dim) 55%, var(--panel)));
+    border-bottom: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    color: var(--text); animation: drop 0.2s ease-out;
+  }
+  .update-banner > :global(svg) { color: var(--accent); flex: none; }
+  .update-banner .grow { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .update-banner b { font-size: 17px; }
+  .update-banner span { color: var(--muted); font-size: 15px; }
+  .update-banner.ready { background: var(--good-dim); border-bottom-color: color-mix(in srgb, var(--good) 45%, transparent); }
+  .update-banner.ready > :global(svg) { color: var(--good); }
+  @keyframes drop { from { transform: translateY(-100%); opacity: 0; } }
   .page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .drawer { height: 300px; border-top: 1px solid var(--line); background: var(--panel); flex: none; }
   .status {
