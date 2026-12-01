@@ -107,33 +107,11 @@ fn apply_own(app: &AppHandle, engine: &Engine, paths: &Paths, game: &str, name: 
     let _ = engine.refresh_launcher_profile(pack, &profile);
 }
 
-/// The game running from a folder this profile's mods are in, if any, said
-/// in a way that can be shown as is. A folder only counts when the profile is
-/// in it: its own folder, or the shared game folder while it is the active one.
-fn running_in(engine: &Engine, pack: &CompiledPack, profile: &Profile) -> Option<String> {
-    if pack.pack.running.allow_changes {
-        return None;
-    }
-    engine.sites(pack, profile).into_iter().find_map(|site| {
-        let dir = site.dir.as_deref().filter(|d| d.is_dir())?;
-        let ours = site.is_own()
-            || engine
-                .manifest(pack.id(), &site.target.id)
-                .ok()
-                .flatten()
-                .is_some_and(|m| m.active && m.profile == profile.name);
-        if !ours {
-            return None;
-        }
-        Engine::running(&site.target, dir).map(|found| format!("{} is running ({found})", site.target.name))
-    })
-}
-
 /// Refuse a change to a profile's mods while its game is running, before
 /// anything is saved. Saving first and failing to apply it afterwards left
 /// the change made but not in the game, with nothing to try again.
 fn refuse_while_running(engine: &Engine, pack: &CompiledPack, profile: &Profile) -> Res<()> {
-    match running_in(engine, pack, profile) {
+    match engine.running_in(pack, profile) {
         Some(what) => Err(format!(
             "{what}. Close the game before changing this profile's mods: changing them under a \
              running game can crash it or damage a world. Nothing was changed."
@@ -1379,6 +1357,10 @@ async fn apply_updates(
     held: Vec<(String, String)>,
 ) -> Res<SyncResult> {
     let mut profile = load_profile(&state.paths, &game, &name)?;
+    {
+        let engine = state.engine.read().await;
+        refuse_while_running(&engine, pack_of(&engine, &game)?, &profile)?;
+    }
     for (id, version) in &held {
         if let Some(entry) = profile.mods.iter_mut().find(|m| &m.id.to_string() == id) {
             entry.pin = Some(version.clone());
@@ -1407,6 +1389,14 @@ async fn sync_work(app: &AppHandle, engine: &Engine, paths: &Paths, game: &str, 
     let lock_path = state.paths.lock_file(&profile.id());
     let previous = Lock::load(&lock_path).map_err(err)?;
     let update = matches!(mode, SyncMode::Everything);
+    // An update changes mods that are already in the game, so it waits until
+    // the game is closed rather than leaving newer versions recorded that the
+    // folder does not have. Fetching what is missing changes nothing the game
+    // has loaded: it is downloaded now and put in place at the next start.
+    let running = engine.running_in(pack, &profile);
+    if !matches!(mode, SyncMode::Missing) {
+        refuse_while_running(engine, pack, &profile)?;
+    }
     say(
         &app,
         "info",
@@ -1438,10 +1428,17 @@ async fn sync_work(app: &AppHandle, engine: &Engine, paths: &Paths, game: &str, 
     );
 
     let options = DeployOptions::default();
-    let applied = engine
-        .reapply_if_active(pack, &profile, &lock, options)
-        .into_iter()
-        .chain(engine.sync_own_sites(pack, &profile, &lock, options));
+    let applied: Vec<_> = match &running {
+        Some(what) => {
+            say(&app, "info", format!("{what}, so the new mods go in the next time you start it from Modifile."));
+            Vec::new()
+        }
+        None => engine
+            .reapply_if_active(pack, &profile, &lock, options)
+            .into_iter()
+            .chain(engine.sync_own_sites(pack, &profile, &lock, options))
+            .collect(),
+    };
     for (target, result) in applied {
         match result {
             Ok((_, report)) => {
@@ -1931,7 +1928,7 @@ async fn profile_running(state: State<'_, App>, game: String, name: String) -> R
     let engine = state.engine.read().await;
     let pack = pack_of(&engine, &game)?;
     let profile = load_profile(&state.paths, &game, &name)?;
-    Ok(running_in(&engine, pack, &profile))
+    Ok(engine.running_in(pack, &profile))
 }
 
 /// Everything about a profile's mods that will stop them loading, or that
