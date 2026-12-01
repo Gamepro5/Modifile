@@ -2255,6 +2255,14 @@ async fn cmd_sync(engine: &Engine, name: &str) -> Result<()> {
     let lock_path = engine.paths.lock_file(&profile.id());
     let previous = Lock::load(&lock_path)?;
 
+    // Updating under a running game or server would record newer versions
+    // that its folder cannot be given, leaving the two disagreeing.
+    if let Some(what) = engine.running_in(pack, &profile) {
+        return Err(modifile_core::Error::other(format!(
+            "{what}. Close it before updating `{name}`. Nothing was changed."
+        )));
+    }
+
     if !engine.github.http().has_token() {
         eprintln!(
             "note: no GitHub token. Unauthenticated API budget is 60 requests/hour and even\n\

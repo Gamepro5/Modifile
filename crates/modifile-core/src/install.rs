@@ -404,6 +404,34 @@ impl Engine {
         }
     }
 
+    /// The game running from a folder this profile's mods are in, if any,
+    /// said in a way that can be shown as is. A folder only counts when the
+    /// profile is in it: its own folder, or the shared game folder while it is
+    /// the active one. A server counts as much as the client.
+    ///
+    /// Checked before a change to the profile is saved, so a change is either
+    /// made and put in place, or not made at all. Saving first and failing to
+    /// apply afterwards left the profile and the folder disagreeing.
+    pub fn running_in(&self, pack: &CompiledPack, profile: &Profile) -> Option<String> {
+        if pack.pack.running.allow_changes {
+            return None;
+        }
+        self.sites(pack, profile).into_iter().find_map(|site| {
+            let dir = site.dir.as_deref().filter(|d| d.is_dir())?;
+            let ours = site.is_own()
+                || self
+                    .manifest(pack.id(), &site.target.id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|m| m.active && m.profile == profile.name);
+            if !ours {
+                return None;
+            }
+            Engine::running(&site.target, dir)
+                .map(|found| format!("{} is running ({found})", site.target.name))
+        })
+    }
+
     /// The running-game guard for any folder, not only a target's found root.
     pub(crate) fn require_closed_at(
         pack: &CompiledPack,
