@@ -233,6 +233,9 @@ name = "Minecraft (client)"
 kind = "client"
 markers = ["launcher_profiles.json", "versions", "options.txt"]
 asset_reject = ["*-server.jar", "*-server-*.jar"]
+# The game is Java working in the instance folder. Only Java counts there, so
+# a photo viewer or editor opened on a file in the instance is not the game.
+runtimes = ["javaw.exe", "java.exe", "javaw", "java"]
 candidates = [
   "${APPDATA}/.minecraft",
   "${HOME}/.minecraft",
@@ -255,5 +258,6 @@ name = "Minecraft (dedicated server)"
 kind = "server"
 standalone = true
 markers = ["server.properties", "eula.txt"]
+runtimes = ["java.exe", "javaw.exe", "java"]
 asset_reject = ["*-client.jar", "*-client-*.jar"]
 candidates = []
