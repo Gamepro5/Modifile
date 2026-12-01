@@ -155,6 +155,14 @@ pub struct Target {
     /// game-folder detection covers those.
     #[serde(default)]
     pub processes: Vec<String>,
+    /// For a game that runs inside a generic program, named in `processes`'
+    /// place: the programs that count as the game when they are working in
+    /// its folder. Minecraft runs as `java`/`javaw` with the instance as its
+    /// working folder. Without this, anything working there counted, so a
+    /// photo viewer showing a screenshot from the instance blocked every mod
+    /// change. Empty means any program working in the folder counts.
+    #[serde(default)]
+    pub runtimes: Vec<String>,
     #[serde(default)]
     pub steam: Option<SteamHint>,
     /// Extra guesses, `${VAR}` expanded. Skipped when a variable is unset.

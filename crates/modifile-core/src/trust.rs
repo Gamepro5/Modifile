@@ -218,6 +218,7 @@ mod tests {
                 flavor: None,
                 asset_reject: vec![],
                 processes: vec![],
+                runtimes: vec![],
                 markers: vec!["game.exe".into()],
                 paths: BTreeMap::new(),
                 steam: None,

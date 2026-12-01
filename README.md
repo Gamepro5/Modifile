@@ -894,7 +894,10 @@ A pack declares the executables that count via `processes`. That list is
 authoritative rather than "anything running from the game folder", because WoW
 ships `Utils/WowVoiceProxy.exe`, which outlives the game and would otherwise
 block modding permanently. Packs that declare no names (Minecraft, whose
-process is `javaw.exe`) fall back to folder-based detection.
+process is `javaw.exe`) fall back to folder-based detection, narrowed by
+`runtimes`: a program working in the game folder only counts when it is one of
+those, so a photo viewer opened on a screenshot in the instance is not taken
+for the game.
 
 ### Servers on another machine
 

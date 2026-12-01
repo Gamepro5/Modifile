@@ -334,7 +334,7 @@ pub fn watch(
     keep_going: &dyn Fn() -> bool,
 ) -> SessionEnd {
     watch_with(
-        &|| crate::process::find_running(root, processes).is_some(),
+        &|| crate::process::find_running(root, processes, &[]).is_some(),
         startup_grace,
         poll,
         keep_going,
@@ -455,6 +455,7 @@ mod tests {
             markers: vec![],
             paths: Default::default(),
             processes: vec![],
+            runtimes: vec![],
             steam: Some(crate::pack::SteamHint {
                 app_id: 42,
                 dir: "Game".into(),
@@ -498,6 +499,7 @@ mod tests {
             markers: vec![],
             paths: Default::default(),
             processes: vec![],
+            runtimes: vec![],
             steam: None,
             candidates: vec![],
             launch: vec![],
