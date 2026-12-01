@@ -35,8 +35,12 @@ impl std::fmt::Display for RunningGame {
 ///
 /// Only when a pack declares no names — Minecraft, whose process is `javaw.exe`
 /// and where matching that would block on any Java program — do we fall back to
-/// "running out of the game folder".
-pub fn find_running(root: &Path, names: &[String]) -> Option<RunningGame> {
+/// "running out of the game folder". There `runtimes` narrows it: a program
+/// whose working folder is the game's only counts when it is one of them.
+/// Otherwise a photo viewer opened on a screenshot in the instance, or an
+/// editor on one of its configs, was taken for the game. A program whose own
+/// file is inside the game folder always counts.
+pub fn find_running(root: &Path, names: &[String], runtimes: &[String]) -> Option<RunningGame> {
     let mut system = System::new();
     // Only what we need: paths and cwd, no CPU or memory sampling.
     system.refresh_processes_specifics(
@@ -68,7 +72,12 @@ pub fn find_running(root: &Path, names: &[String]) -> Option<RunningGame> {
         let in_folder = under(process.exe()) || under(process.cwd());
 
         if names.is_empty() {
-            if in_folder {
+            let is_runtime = runtimes
+                .iter()
+                .any(|n| name_matches(n, exe_name.as_deref(), &short_name));
+            let counts = under(process.exe())
+                || (under(process.cwd()) && (runtimes.is_empty() || is_runtime));
+            if counts {
                 return Some(RunningGame {
                     pid: pid.as_u32(),
                     name,
@@ -149,7 +158,7 @@ mod tests {
     fn blocks_when_a_named_process_runs_from_the_folder() {
         // The test runner itself is a real process in a real folder.
         let (dir, name) = this_exe();
-        assert!(find_running(&dir, &[name]).is_some());
+        assert!(find_running(&dir, &[name], &[]).is_some());
     }
 
     #[test]
@@ -159,7 +168,7 @@ mod tests {
         // permanently. Only declared executables count.
         let (dir, _) = this_exe();
         assert!(
-            find_running(&dir, &["some-other-game.exe".to_string()]).is_none(),
+            find_running(&dir, &["some-other-game.exe".to_string()], &[]).is_none(),
             "a process in the folder that is not a declared executable must not block"
         );
     }
@@ -169,14 +178,35 @@ mod tests {
         // Minecraft's process is javaw.exe, so its pack declares no names and
         // relies on this.
         let (dir, _) = this_exe();
-        assert!(find_running(&dir, &[]).is_some());
+        assert!(find_running(&dir, &[], &[]).is_some());
+    }
+
+    #[test]
+    fn a_program_merely_working_in_the_folder_is_not_the_game() {
+        // Regression: Minecraft declares no names, so anything whose working
+        // folder was the instance counted. A photo viewer opened on a
+        // screenshot there blocked every mod change. The test runner stands
+        // in for it: its working folder is this crate, its file is not.
+        let cwd = std::env::current_dir().unwrap();
+        let (exe_dir, name) = this_exe();
+        assert!(!exe_dir.starts_with(&cwd), "the runner must live outside its working folder");
+
+        let java = ["java".to_string(), "javaw.exe".to_string()];
+        assert!(
+            find_running(&cwd, &[], &java).is_none(),
+            "a program that is not the game's runtime must not count"
+        );
+        assert!(
+            find_running(&cwd, &[], &[name]).is_some(),
+            "the game's runtime working in the folder is the game"
+        );
     }
 
     #[test]
     fn a_copy_of_the_game_elsewhere_does_not_block() {
         let (_, name) = this_exe();
         assert!(
-            find_running(Path::new("/some/other/install"), &[name]).is_none(),
+            find_running(Path::new("/some/other/install"), &[name], &[]).is_none(),
             "the same executable running from a different folder is a different install"
         );
     }
@@ -185,7 +215,8 @@ mod tests {
     fn quiet_when_nothing_matches() {
         assert!(find_running(
             Path::new("/no/such/folder/anywhere"),
-            &["definitely-not-a-real-process-xyzzy".to_string()]
+            &["definitely-not-a-real-process-xyzzy".to_string()],
+            &[]
         )
         .is_none());
     }

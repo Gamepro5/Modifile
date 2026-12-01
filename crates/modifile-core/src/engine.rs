@@ -1425,7 +1425,7 @@ impl Engine {
         target: &Target,
         root: &std::path::Path,
     ) -> Option<crate::process::RunningGame> {
-        crate::process::find_running(root, &target.processes)
+        crate::process::find_running(root, &target.processes, &target.runtimes)
     }
 
     /// Every path that changes files in a game directory goes through here.
