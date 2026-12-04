@@ -260,7 +260,7 @@
 </script>
 
 <div class="split">
-  <div class="list">
+  <div class="list scroll">
     {#if lastSync && showSync && syncMoved.length}
       <div class="result">
         <div class="row">
@@ -273,7 +273,7 @@
           <span class="grow"></span>
           <button class="ghost small" onclick={() => { showSync = false; ondismiss(); }}><Icon name="x" size={15} /></button>
         </div>
-        <div class="changes scroll">
+        <div class="changes">
           {#each syncMoved as o (o.id)}
             {@const m = view.mods.find((x) => x.id === o.id)}
             <div class="change small">
@@ -316,13 +316,15 @@
                 <span><b>{strayItems.length === 1 ? "A file" : `${strayItems.length} files`} in the mods folder {strayItems.length === 1 ? "isn't" : "aren't"} part of this profile.</b>
                   Modifile didn't put {strayItems.length === 1 ? "it" : "them"} there.</span>
               {/if}
-              {#each strayItems as { item } (item.rel)}
-                <span class="small ellipsis">
-                  <code>{item.name}</code>
-                  {#if item.suspect}<span class="bad-text"> put there by <b>{item.suspect}</b> (named in <code>{item.evidence}</code>)</span>
-                  {:else if item.appeared_while_playing}<span class="bad-text"> added while the game was running</span>{/if}
-                </span>
-              {/each}
+              <div class="strays">
+                {#each strayItems as { item } (item.rel)}
+                  <span class="small ellipsis">
+                    <code>{item.name}</code>
+                    {#if item.suspect}<span class="bad-text"> put there by <b>{item.suspect}</b> (named in <code>{item.evidence}</code>)</span>
+                    {:else if item.appeared_while_playing}<span class="bad-text"> added while the game was running</span>{/if}
+                  </span>
+                {/each}
+              </div>
             </div>
             <div class="col actions">
               <button class="small primary" onclick={() => resolveStrays(false)}>Move out</button>
@@ -392,7 +394,7 @@
         <button class="primary" onclick={onadd}><Icon name="plus" />Add mods</button>
       </div>
     {:else}
-      <div class="table scroll" style:--cols={hasServer
+      <div class="table" style:--cols={hasServer
         ? "35px minmax(250px, 1fr) 210px 80px 150px 55px"
         : "35px minmax(250px, 1fr) 210px 150px 55px"}>
         <div class="tr th">
@@ -570,7 +572,9 @@
   .problems {
     margin: 15px 20px 0; padding: 12px 15px; border-radius: var(--radius);
     background: var(--warn-dim); border: 1px solid #5a4a22; display: flex; flex-direction: column; gap: 10px;
+    flex-shrink: 0;
   }
+  .strays { display: flex; flex-direction: column; gap: 3px; }
   .problems.bad { background: var(--bad-dim); border-color: #5e2c2a; }
   .problem { display: flex; align-items: flex-start; gap: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
   .problem .actions { gap: 6px; flex: none; }
@@ -619,7 +623,7 @@
     animation: spin 0.8s linear infinite; display: inline-block;
   }
   .result { margin: 15px 20px 0; padding: 12px 15px; border-radius: var(--radius); background: var(--card); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; }
-  .changes { max-height: 190px; display: flex; flex-direction: column; gap: 3px; }
+  .changes { display: flex; flex-direction: column; gap: 3px; }
   .change { display: flex; gap: 12px; align-items: center; }
   .detail { max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
