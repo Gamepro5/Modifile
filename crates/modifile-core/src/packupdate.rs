@@ -37,6 +37,13 @@ pub struct PackUpdate {
     pub yours: Vec<ModId>,
     /// Pack mods already on the version the new pack holds.
     pub unchanged: Vec<ModId>,
+    /// The new pack says which of its mods are on, which only a `.mfpack`
+    /// does. Then the pack decides, exactly as importing it would; a store
+    /// modpack has no such flag, so a mod you turned off stays off.
+    pub pack_sets_enabled: bool,
+    /// Pack mods the new `.mfpack` turns on or off.
+    pub turned_on: Vec<ModId>,
+    pub turned_off: Vec<ModId>,
     /// Config files a `.mfpack` carries. An update does not apply them (your
     /// own configs stay as they are); opening the pack as a new profile does.
     pub pack_configs: usize,
@@ -61,7 +68,11 @@ pub struct PackUpdate {
 
 impl PackUpdate {
     pub fn is_empty(&self) -> bool {
-        self.added.is_empty() && self.removed.is_empty() && self.changed.is_empty()
+        self.added.is_empty()
+            && self.removed.is_empty()
+            && self.changed.is_empty()
+            && self.turned_on.is_empty()
+            && self.turned_off.is_empty()
     }
 }
 
@@ -177,6 +188,7 @@ impl Engine {
             _ => None,
         };
         let mut icon = None;
+        let pack_sets_enabled = mfpack.is_some();
         let pack_configs = mfpack
             .as_ref()
             .map_or(0, |b| b.configs.values().map(|files| files.len()).sum());
@@ -215,6 +227,9 @@ impl Engine {
                 .map(|m| m.id.clone())
                 .collect(),
             unchanged: Vec::new(),
+            pack_sets_enabled,
+            turned_on: Vec::new(),
+            turned_off: Vec::new(),
             pack_configs,
             pack_files: new_profile.mods.iter().any(|m| is_pack_files(&m.id)),
             legacy,
@@ -230,6 +245,13 @@ impl Engine {
             if origin.removed.contains(&new.id) {
                 update.kept_out.push(new.id.clone());
                 continue;
+            }
+            if let Some(old) = profile.find(&new.id).filter(|_| pack_sets_enabled) {
+                match (old.enabled, new.enabled) {
+                    (false, true) => update.turned_on.push(new.id.clone()),
+                    (true, false) => update.turned_off.push(new.id.clone()),
+                    _ => {}
+                }
             }
             match profile.find(&new.id) {
                 None => update.added.push(PackChange {
@@ -264,7 +286,9 @@ impl Engine {
     /// Apply a previewed update to the profile and save it.
     ///
     /// The pack's mods follow the new pack. Mods you added stay, as do the
-    /// pack mods you removed (still removed) and disabled (still disabled).
+    /// pack mods you removed (still removed). Which pack mods are on follows
+    /// a `.mfpack`, as importing it would; a store modpack cannot say, so
+    /// there the ones you disabled stay disabled.
     /// Downloads happen on the next sync, as for any other change.
     pub fn apply_pack_update(&self, profile: &mut Profile, update: PackUpdate) -> Result<()> {
         let PackUpdate {
@@ -272,6 +296,7 @@ impl Engine {
             new_lock,
             legacy,
             icon,
+            pack_sets_enabled,
             ..
         } = update;
         let old_origin = profile.origin.clone();
@@ -290,8 +315,11 @@ impl Engine {
             }
             let mut entry = new.clone();
             if let Some(old) = profile.find(&new.id) {
-                // Your choices about a pack mod survive the pack moving it.
-                entry.enabled = old.enabled;
+                // A `.mfpack` says which of its mods are on; a store modpack
+                // does not, so there your choice survives the pack moving it.
+                if !pack_sets_enabled {
+                    entry.enabled = old.enabled;
+                }
                 if old.targets.is_some() && !old.from_pack {
                     entry.targets = old.targets.clone();
                 }
@@ -402,6 +430,10 @@ mod tests {
             kept_out: vec![],
             yours: vec![],
             unchanged: vec![],
+            // A store modpack: it cannot say which mods are on.
+            pack_sets_enabled: false,
+            turned_on: vec![],
+            turned_off: vec![],
             pack_configs: 0,
             pack_files: false,
             game_version: None,
@@ -498,6 +530,47 @@ mod tests {
         );
         assert_eq!(profile.launch.pack_memory_mb, Some(6144));
         assert_eq!(profile.name, name, "no new profile was made");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Which mods are on is part of a `.mfpack`: importing one keeps it, and
+    /// so does updating to a newer one, in both directions.
+    #[tokio::test]
+    async fn a_mfpack_decides_which_of_its_mods_are_on() {
+        let dir = std::env::temp_dir().join(format!("modifile-mfenabled-{}", crate::paths::now_millis()));
+        let paths = crate::paths::Paths::rooted(dir.join("data"));
+        paths.ensure().unwrap();
+        crate::install_bundled_packs(&paths).unwrap();
+        let engine = Engine::open(paths.clone(), None).unwrap();
+        let on = |p: &Profile, slug: &str| p.find(&ModId::project(SourceKind::Modrinth, slug)).unwrap().enabled;
+        let switch = |b: &mut crate::share::Bundle, slug: &str, enabled: bool| {
+            b.mods.iter_mut().find(|m| m.id.repo == slug).unwrap().enabled = enabled;
+        };
+
+        let mut v1 = bundle_with(&[("sodium", "1"), ("iris", "1"), ("extra", "1")], None);
+        switch(&mut v1, "iris", false);
+        let name = engine.import_profile(&v1, None, true).unwrap();
+        let id = crate::profile::ProfileId::new("minecraft", &name);
+        let mut profile = Profile::load(&paths.profile_file(&id)).unwrap();
+        assert!(on(&profile, "sodium") && !on(&profile, "iris") && on(&profile, "extra"), "imported as packed");
+
+        // Version 2 turns iris on and extra off.
+        let mut v2 = bundle_with(&[("sodium", "1"), ("iris", "1"), ("extra", "1")], None);
+        switch(&mut v2, "extra", false);
+        let file = dir.join("v2.mfpack");
+        crate::mfpack::write(&file, &v2).unwrap();
+
+        let update = engine
+            .preview_pack_update(&profile, Some(ModpackSource::Path(file)), None)
+            .await
+            .unwrap();
+        assert!(update.pack_sets_enabled);
+        assert_eq!(update.turned_on.iter().map(|i| i.repo.clone()).collect::<Vec<_>>(), ["iris"]);
+        assert_eq!(update.turned_off.iter().map(|i| i.repo.clone()).collect::<Vec<_>>(), ["extra"]);
+        assert!(!update.is_empty(), "switching mods is a change worth applying");
+
+        engine.apply_pack_update(&mut profile, update).unwrap();
+        assert!(on(&profile, "sodium") && on(&profile, "iris") && !on(&profile, "extra"), "follows v2");
         std::fs::remove_dir_all(&dir).ok();
     }
 }
