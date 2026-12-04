@@ -246,9 +246,11 @@
 {/if}
 
 <div class="toasts">
-  {#each ui.toasts as t (t.id)}
+  <!-- The newest few only: a burst of errors would otherwise stack up past the
+       top of the window. Every one is still in Activity. -->
+  {#each ui.toasts.slice(-4) as t (t.id)}
     <div class="toast {t.level}">
-      <span>{t.text}</span>
+      <span class="text scroll">{t.text}</span>
       {#if t.action}
         <button class="small primary" onclick={() => { t.action?.run(); dismissToast(t.id); }}>{t.action.label}</button>
       {/if}
@@ -334,6 +336,7 @@
     animation: rise 0.15s ease-out;
     display: flex; flex-direction: column; gap: 10px;
   }
+  .toast .text { max-height: 25vh; overflow-wrap: anywhere; }
   .toast button { align-self: flex-start; }
   .toast.good { border-left: 4px solid var(--good); }
   .toast.warn { border-left: 4px solid var(--warn); }
