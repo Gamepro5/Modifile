@@ -64,7 +64,9 @@
       rows.push({ what: `${loaderName(update.loader)} version`, from: show(view.loader_version), to: update.loader_version });
     return rows;
   });
-  const modChanges = $derived(update ? update.added.length + update.removed.length + update.changed.length : 0);
+  const modChanges = $derived(update
+    ? update.added.length + update.removed.length + update.changed.length + update.turned_on.length + update.turned_off.length
+    : 0);
 </script>
 
 <Modal title="Update {view.name}" {onclose} width={1000}>
@@ -109,6 +111,8 @@
             update.changed.length && `${update.changed.length} mod${update.changed.length === 1 ? "" : "s"} change version`,
             update.added.length && `${update.added.length} added`,
             update.removed.length && `${update.removed.length} removed`,
+            update.turned_on.length && `${update.turned_on.length} turned on`,
+            update.turned_off.length && `${update.turned_off.length} turned off`,
             settings.length && `${settings.map((s) => s.what).join(" and ")} change${settings.length === 1 ? "s" : ""}`,
           ].filter(Boolean).join(" · ")}
         {/if}
@@ -152,6 +156,22 @@
             {/each}
           </div>
         {/if}
+        {#if update.turned_on.length}
+          <div class="block">
+            <span class="caps good">Turned on by the pack · {update.turned_on.length}</span>
+            {#each update.turned_on as id}
+              <div class="line"><span class="grow ellipsis">{titleOf(id)}</span></div>
+            {/each}
+          </div>
+        {/if}
+        {#if update.turned_off.length}
+          <div class="block">
+            <span class="caps">Turned off by the pack · {update.turned_off.length}</span>
+            {#each update.turned_off as id}
+              <div class="line"><span class="grow ellipsis">{titleOf(id)}</span></div>
+            {/each}
+          </div>
+        {/if}
         {#if update.pack_files}
           <p class="small muted">The pack's own extra files are swapped for the new version's. Config files you already have are not overwritten.</p>
         {/if}
@@ -183,7 +203,9 @@
             <div class="list">{#each update.kept_out as id}<span class="small ellipsis">{titleOf(id)}</span>{/each}</div>
           </details>
         {/if}
-        <div class="fact"><Icon name="check" size={16} /><span>Mods you turned off stay off</span></div>
+        {#if !update.pack_sets_enabled}
+          <div class="fact"><Icon name="check" size={16} /><span>Mods you turned off stay off</span></div>
+        {/if}
         <div class="fact"><Icon name="check" size={16} /><span>Your worlds, saves and game settings</span></div>
         <div class="fact">
           <Icon name="check" size={16} />

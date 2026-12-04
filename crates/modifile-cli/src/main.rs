@@ -1953,6 +1953,12 @@ async fn cmd_pack_update(engine: &Engine, name: &str, from: Option<&str>, yes: b
     for c in &update.removed {
         println!("  - {}", c.id);
     }
+    for id in &update.turned_on {
+        println!("  on  {id}");
+    }
+    for id in &update.turned_off {
+        println!("  off {id}");
+    }
     if !update.yours.is_empty() {
         println!("  {} mod(s) you added are kept.", update.yours.len());
     }

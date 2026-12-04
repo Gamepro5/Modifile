@@ -315,6 +315,10 @@ export interface PackUpdate {
   yours: string[];
   /// Pack mods already on the version the new pack holds.
   unchanged: string[];
+  /// A .mfpack says which of its mods are on, and an update follows it.
+  pack_sets_enabled: boolean;
+  turned_on: string[];
+  turned_off: string[];
   /// Config files a .mfpack carries; an update does not apply them.
   pack_configs: number;
   /// The new pack has files of its own (a store modpack's overrides).
