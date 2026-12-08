@@ -5,7 +5,18 @@
   import ServerSetup from "./ServerSetup.svelte";
   import LaunchOptions from "./LaunchOptions.svelte";
 
-  let { view, game, onchange }: { view: ProfileView; game: GameView; onchange: () => void } = $props();
+  let {
+    view,
+    game,
+    onchange,
+    onactivate,
+  }: {
+    view: ProfileView;
+    game: GameView;
+    onchange: () => void;
+    /// Activate through the profile page, which asks what needs asking first.
+    onactivate: () => void;
+  } = $props();
 
   let setup = $state(false);
   let memory = $state(0);
@@ -133,7 +144,7 @@
           <button onclick={apply} disabled={isBusy(`act-${key}`)}>Apply changes</button>
           <button onclick={deactivate} disabled={isBusy(`act-${key}`) || !!site.running}>Deactivate</button>
         {:else}
-          <button class="primary" onclick={apply} disabled={isBusy(`act-${key}`) || !site.dir || !!site.running}>Activate</button>
+          <button class="primary" onclick={onactivate} disabled={isBusy(`act-${key}`) || !site.dir || !!site.running}>Activate</button>
         {/if}
       </div>
     </section>

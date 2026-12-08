@@ -14,6 +14,12 @@
   async function play() {
     // Files the profile did not put in the mods folder are dealt with on
     // the profile's page before anything starts.
+    const loaders = await api.loaderCheck(game.id, profile.name).catch(() => []);
+    if (loaders.length) {
+      open();
+      toast("warn", "Another mod manager's loader is in the way of this profile's. Press Play here to choose what happens to it.", 10000);
+      return;
+    }
     const found = await api.launchCheck(game.id, profile.name).catch(() => []);
     if (found.length) {
       open();

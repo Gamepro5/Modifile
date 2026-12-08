@@ -2556,6 +2556,14 @@ fn cmd_deploy(
                 report.recognised, profile.name
             );
         }
+        if let (false, Some(to)) = (report.injector_set_aside.is_empty(), &report.set_aside_to) {
+            println!(
+                "  another manager's older loader files were in the way and were moved to {} \
+                 (deactivating puts them back): {}",
+                to.display(),
+                report.injector_set_aside.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
+            );
+        }
         if report.adopted > 0 {
             println!(
                 "  {} settings file(s) already in the game folder now belong to `{}`",
@@ -2630,6 +2638,16 @@ fn cmd_undeploy(
 ) -> Result<()> {
     let report = engine.undeploy(game, target, options)?;
     println!("{} file(s) removed.", report.removed);
+    for rel in &report.put_back {
+        println!("Put back {}, moved aside on activate.", rel.display());
+    }
+    for (rel, kept) in &report.kept_aside {
+        println!(
+            "Did not put back {}: a different file is there now. The original is kept at {}",
+            rel.display(),
+            kept.display()
+        );
+    }
 
     if !report.skipped.is_empty() {
         println!();
