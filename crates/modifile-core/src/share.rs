@@ -161,7 +161,7 @@ pub fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
-fn base64_decode(text: &str) -> Result<Vec<u8>> {
+pub(crate) fn base64_decode(text: &str) -> Result<Vec<u8>> {
     let mut lookup = [255u8; 256];
     for (i, c) in B64.iter().enumerate() {
         lookup[*c as usize] = i as u8;

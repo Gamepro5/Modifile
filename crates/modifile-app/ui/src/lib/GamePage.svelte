@@ -1,7 +1,7 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
   import { api } from "./api";
-  import { ui, gameById, refreshGames, run, toast, chooseMfpack, isBusy, setPinned, go } from "./state.svelte";
+  import { ui, gameById, refreshGames, run, toast, isBusy, setPinned, go } from "./state.svelte";
   import Icon from "./Icon.svelte";
   import ProfileTile from "./ProfileTile.svelte";
   import NewProfile from "./NewProfile.svelte";
@@ -65,14 +65,8 @@
       </div>
       <div class="actions">
         <button class="primary" data-tour="new-profile" onclick={() => (showNew = true)}><Icon name="plus" />New profile</button>
-        {#if game.has_modpacks}
-          <button onclick={() => (showImport = true)}><Icon name="package" />Add a modpack</button>
-        {/if}
-        <button onclick={() => (migrating = true)} title="Bring a profile over from CurseForge, r2modman, Thunderstore Mod Manager, Prism or the Modrinth App">
-          <Icon name="download" />From another app…
-        </button>
-        <button onclick={chooseMfpack} disabled={isBusy("open-mfpack")} title="Open a Modifile pack someone sent you, or one you made">
-          <Icon name="file" />Open .mfpack…
+        <button onclick={() => (showImport = true)} title="A modpack, an r2modman code, a .mfpack, or a profile from another app">
+          <Icon name="download" />Import…
         </button>
         <button class="icon" class:pinned={game.pinned} disabled={isBusy(`pin-${game.id}`)} onclick={() => setPinned(game!, !game!.pinned)}
           title={game.pinned ? "Unpin from the side bar (it stays under All games)" : "Pin to the side bar"}>
@@ -113,10 +107,10 @@
           <div class="card empty">
             <Icon name="layers" size={35} />
             <p>No profiles for {game.name} yet.</p>
-            <p class="small">A profile is a set of mods for one game version. Make one from scratch, or start from a modpack.</p>
+            <p class="small">A profile is a set of mods for one game version. Make one from scratch, or import a modpack, a code or a profile from another app.</p>
             <div class="row">
               <button class="primary" onclick={() => (showNew = true)}>New profile</button>
-              {#if game.has_modpacks}<button onclick={() => (showImport = true)}>Add a modpack</button>{/if}
+              <button onclick={() => (showImport = true)}>Import…</button>
             </div>
           </div>
         {/if}
@@ -189,7 +183,7 @@
   </div>
 
   {#if showNew}<NewProfile {game} onclose={() => (showNew = false)} />{/if}
-  {#if showImport}<ImportPack {game} onclose={() => (showImport = false)} />{/if}
+  {#if showImport}<ImportPack {game} onclose={() => (showImport = false)} onmigrate={() => (migrating = true)} />{/if}
   {#if migrating}<MigrateModal game={gameId} onclose={() => (migrating = false)} />{/if}
 {/if}
 

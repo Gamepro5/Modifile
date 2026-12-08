@@ -41,6 +41,8 @@ export interface GameView {
   banner: string | null;
   badge: string | null;
   has_modpacks: boolean;
+  /// Where this game's modpacks come from: "Modrinth", "CurseForge", "Thunderstore".
+  pack_stores: string[];
   catalog: string | null;
   loaders: string[];
   needs_game_version: boolean;
