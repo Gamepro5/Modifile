@@ -258,6 +258,9 @@ struct GameView {
     /// A few letters on the tile, for editions that share artwork.
     badge: Option<String>,
     has_modpacks: bool,
+    /// The stores this game's modpacks can come from, by their labels:
+    /// `Modrinth`, `CurseForge`, `Thunderstore`.
+    pack_stores: Vec<&'static str>,
     catalog: Option<String>,
     loaders: Vec<String>,
     needs_game_version: bool,
@@ -612,6 +615,14 @@ async fn list_games(state: State<'_, App>) -> Res<Vec<GameView>> {
             has_modpacks: pack.pack.search.modrinth
                 || pack.pack.search.thunderstore_community.is_some()
                 || pack.pack.search.curseforge_modpack_class_id.is_some(),
+            pack_stores: [
+                (pack.pack.search.modrinth, "Modrinth"),
+                (pack.pack.search.curseforge_modpack_class_id.is_some(), "CurseForge"),
+                (pack.pack.search.thunderstore_community.is_some(), "Thunderstore"),
+            ]
+            .into_iter()
+            .filter_map(|(has, name)| has.then_some(name))
+            .collect(),
             catalog: rules.catalog.clone(),
             loaders: rules.loaders.clone(),
             needs_game_version: rules.needs_game_version,

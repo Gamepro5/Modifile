@@ -43,6 +43,8 @@ pub mod packupdate;
 pub mod paths;
 pub mod process;
 pub mod profile;
+/// r2modman's "export as code": a Thunderstore key standing for a profile.
+pub mod profilecode;
 /// Adding mods with their dependencies, and checking version compatibility.
 pub mod resolve;
 pub mod roots;
