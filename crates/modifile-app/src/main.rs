@@ -137,6 +137,14 @@ fn placed(report: &modifile_core::deploy::DeployReport) -> String {
             report.recognised
         ));
     }
+    if !report.injector_set_aside.is_empty() {
+        let names: Vec<String> = report.injector_set_aside.iter().map(|p| p.display().to_string()).collect();
+        text.push_str(&format!(
+            ". Another manager's older loader files ({}) were in the way and were moved to {}; deactivating puts them back",
+            names.join(", "),
+            report.set_aside_to.as_ref().map(|p| p.display().to_string()).unwrap_or_default()
+        ));
+    }
     text
 }
 
@@ -1588,6 +1596,79 @@ async fn foreign_check(state: State<'_, App>, game: String, name: String) -> Res
     Ok(out)
 }
 
+/// Another manager's loader beside a game's executable, in the way of this
+/// profile's own.
+#[derive(Serialize)]
+struct OldLoader {
+    target: String,
+    target_name: String,
+    root: String,
+    files: Vec<String>,
+    /// The manager that left it, when it signed the folder.
+    from: Option<String>,
+}
+
+/// Before activating or playing: loader files of another manager's that
+/// would be moved aside. Never fails; a folder it cannot look at is one it
+/// has nothing to say about, and activating will report what it does.
+#[tauri::command(rename_all = "snake_case")]
+async fn loader_check(state: State<'_, App>, game: String, name: String) -> Res<Vec<OldLoader>> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    let Ok(lock) = Lock::load(&state.paths.lock_file(&profile.id())) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for site in engine.sites(pack, &profile) {
+        if site.is_own() {
+            continue;
+        }
+        let Some(root) = site.dir.clone() else { continue };
+        let Ok(files) = engine.old_loader_files(pack, &profile, &lock, &site.target, &root) else {
+            continue;
+        };
+        if files.is_empty() {
+            continue;
+        }
+        let from = if root.join(".thunderstoremm").exists() {
+            Some("Thunderstore Mod Manager".to_string())
+        } else {
+            None
+        };
+        out.push(OldLoader {
+            target: site.target.id.clone(),
+            target_name: site.target.name.clone(),
+            root: root.display().to_string(),
+            files: files.iter().map(|p| p.display().to_string()).collect(),
+            from,
+        });
+    }
+    Ok(out)
+}
+
+/// Delete another manager's loader files instead of keeping them to put back.
+#[tauri::command(rename_all = "snake_case")]
+async fn loader_delete(app: AppHandle, state: State<'_, App>, game: String, name: String, target: String) -> Res<()> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    refuse_while_running(&engine, pack, &profile)?;
+    let lock = Lock::load(&state.paths.lock_file(&profile.id())).map_err(err)?;
+    let site = engine
+        .site(pack, &profile, &target)
+        .ok_or_else(|| format!("{game} has no target `{target}`"))?;
+    let root = site.dir.clone().ok_or_else(|| format!("{}: folder not found", site.target.name))?;
+    let gone = engine
+        .delete_old_loader_files(pack, &profile, &lock, &site.target, &root)
+        .map_err(err)?;
+    if !gone.is_empty() {
+        let names: Vec<String> = gone.iter().map(|p| p.display().to_string()).collect();
+        say(&app, "info", format!("{}: deleted the old loader files ({})", site.target.name, names.join(", ")));
+    }
+    Ok(())
+}
+
 /// Adopt the chosen items into the profile, or (`adopt` false) move them out
 /// of the game folder into Modifile's data folder.
 #[tauri::command(rename_all = "snake_case")]
@@ -1669,6 +1750,22 @@ async fn deactivate(app: AppHandle, state: State<'_, App>, game: String, name: S
                     .undeploy(&game, &site.target.id, DeployOptions::default())
                     .map_err(err)?;
                 say(&app, "info", format!("{}: {} file(s) removed", site.target.name, report.removed));
+                if !report.put_back.is_empty() {
+                    let names: Vec<String> = report.put_back.iter().map(|p| p.display().to_string()).collect();
+                    say(&app, "info", format!("{}: put back the files moved aside on activate ({})", site.target.name, names.join(", ")));
+                }
+                for (rel, kept) in &report.kept_aside {
+                    say(
+                        &app,
+                        "warn",
+                        format!(
+                            "{}: did not put back {}, because a different file is there now. The original is kept at {}",
+                            site.target.name,
+                            rel.display(),
+                            kept.display()
+                        ),
+                    );
+                }
             }
         }
     }
@@ -2719,6 +2816,8 @@ fn main() {
             migrate_profile,
             foreign_check,
             foreign_resolve,
+            loader_check,
+            loader_delete,
             add_game_pack,
             remove_game_pack,
             profile_view,

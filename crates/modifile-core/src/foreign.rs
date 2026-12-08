@@ -180,7 +180,7 @@ fn who_names(item: &Path, notes: &[Note]) -> Option<(String, String)> {
 }
 
 /// Move a file or folder, across drives if it has to (copy, then delete).
-fn move_path(from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn move_path(from: &Path, to: &Path) -> Result<()> {
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent).ctx(format!("creating {}", parent.display()))?;
     }

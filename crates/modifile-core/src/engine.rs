@@ -1558,19 +1558,121 @@ impl Engine {
             restored += state::restore(&saved, live)?.files;
         }
 
-        let (manifest, mut report) = deploy::apply(
+        // 3. Another manager's injector beside the executable. Every other
+        // file we did not place is left alone and reported, but this one
+        // cannot be: Doorstop is what reads Play's arguments, and an older
+        // build ignores them (v3 knows `--doorstop-target`, not v4's
+        // `--doorstop-target-assembly`), so the game starts with no mods at
+        // all and nothing says why. That is what Thunderstore Mod Manager's
+        // 2022 doorstop did to R.E.P.O. It is set aside, never deleted.
+        let in_the_way = self.injectors_in_the_way(pack, plan, previous.as_ref());
+        let set_aside_to = if in_the_way.is_empty() {
+            None
+        } else {
+            let rels: Vec<String> =
+                in_the_way.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+            Some(self.set_aside(&plan.game, &plan.root, &rels)?)
+        };
+
+        let applied = deploy::apply(
             plan,
             previous.as_ref(),
             self.store.root(),
             profile_name,
             options.force,
-        )?;
+        );
+        // Not activated after all, so nothing will record what was moved:
+        // put it straight back rather than strand it in the data folder.
+        if applied.is_err() {
+            if let Some(backup) = &set_aside_to {
+                for rel in &in_the_way {
+                    let dst = plan.root.join(rel);
+                    if std::fs::symlink_metadata(&dst).is_err() {
+                        let _ = crate::foreign::move_path(&backup.join(rel), &dst);
+                    }
+                }
+            }
+        }
+        let (mut manifest, mut report) = applied?;
+        // Written down so deactivate can put them back.
+        if let Some(backup) = &set_aside_to {
+            manifest.set_aside.extend(in_the_way.iter().map(|rel| deploy::SetAsideFile {
+                rel: rel.clone(),
+                backup: backup.join(rel),
+            }));
+        }
+        report.injector_set_aside = in_the_way;
+        report.set_aside_to = set_aside_to;
         report.captured = captured;
         report.restored = restored;
         report.adopted = adopted;
 
         manifest.save(&self.paths.manifest_file(&plan.game, &plan.target))?;
         Ok(report)
+    }
+
+    /// Another manager's loader files that activating this profile would have
+    /// to move aside: the question to ask before activating, worked out
+    /// exactly as activation will.
+    pub fn old_loader_files(
+        &self,
+        pack: &CompiledPack,
+        profile: &Profile,
+        lock: &Lock,
+        target: &Target,
+        root: &Path,
+    ) -> Result<Vec<PathBuf>> {
+        let plan = self.plan(pack, profile, lock, target, root)?;
+        // As `deploy` reads it: a game folder that moved took our files along.
+        let mut previous = self.manifest(pack.id(), &target.id)?;
+        if let Some(m) = previous.as_mut() {
+            if m.root != root && !m.root.exists() {
+                m.rebase(root);
+            }
+        }
+        Ok(self.injectors_in_the_way(pack, &plan, previous.as_ref()))
+    }
+
+    /// The user's answer "I don't use that other manager": delete its loader
+    /// files instead of keeping them to put back. Worked out again here, so
+    /// only what is still in the way right now is touched.
+    pub fn delete_old_loader_files(
+        &self,
+        pack: &CompiledPack,
+        profile: &Profile,
+        lock: &Lock,
+        target: &Target,
+        root: &Path,
+    ) -> Result<Vec<PathBuf>> {
+        let files = self.old_loader_files(pack, profile, lock, target, root)?;
+        for rel in &files {
+            let path = root.join(rel);
+            crate::store::set_readonly(&path, false);
+            std::fs::remove_file(&path).ctx(format!("deleting {}", path.display()))?;
+        }
+        Ok(files)
+    }
+
+    /// Injector files the plan puts beside the executable where something
+    /// Modifile did not place, and that differs, already sits.
+    fn injectors_in_the_way(
+        &self,
+        pack: &CompiledPack,
+        plan: &Plan,
+        previous: Option<&deploy::Manifest>,
+    ) -> Vec<PathBuf> {
+        let ours: std::collections::BTreeSet<PathBuf> = previous
+            .map(|m| m.files.iter().map(|f| m.path_of(f)).collect())
+            .unwrap_or_default();
+        plan.files
+            .iter()
+            .filter(|f| f.base == deploy::Base::Game && !f.mutable && pack.belongs_in_game_dir(&f.rel))
+            .filter(|f| {
+                let dst = plan.root.join(&f.rel);
+                dst.is_file() && !ours.contains(&dst) && !deploy::same_contents(&dst, &f.src)
+            })
+            .map(|f| f.rel.clone())
+            .collect()
     }
 
     /// Bring the game folder in line with a freshly updated lock, for each
@@ -1641,6 +1743,7 @@ impl Engine {
         }
 
         report.removed = deploy::revert(&manifest, &mut report, options.force)?;
+        let still_aside = Self::put_back(&manifest, &mut report);
 
         // Keep the record when something was left behind, so the file is still
         // known to have been ours and a later deactivate can finish the job.
@@ -1652,11 +1755,47 @@ impl Engine {
                 report.skipped.iter().map(|(rel, _)| rel.clone()).collect();
             let mut pruned = manifest.clone();
             pruned.files.retain(|f| remaining.contains(&f.rel));
+            // Blocked by one of our own files that could not come out: the
+            // next deactivate, once it does, can still put these back.
+            pruned.set_aside = still_aside;
             // Not active any more — it just remembers what is still lying around.
             pruned.active = false;
             pruned.save(&path)?;
         }
         Ok(report)
+    }
+
+    /// Put back what activation moved out of the game folder, newest first,
+    /// but only into an empty place. Anything now standing where a file was
+    /// (another manager reinstalled it, the user put in their own, or a file
+    /// of ours that changed and was kept) wins, and the original stays in
+    /// the data folder, reported, so nothing is overwritten either way.
+    /// Returns the ones not put back whose copy still exists.
+    fn put_back(manifest: &deploy::Manifest, report: &mut DeployReport) -> Vec<deploy::SetAsideFile> {
+        let mut still = Vec::new();
+        for entry in manifest.set_aside.iter().rev() {
+            if !entry.backup.is_file() {
+                continue;
+            }
+            let dst = manifest.root.join(&entry.rel);
+            if std::fs::symlink_metadata(&dst).is_err()
+                && crate::foreign::move_path(&entry.backup, &dst).is_ok()
+            {
+                report.put_back.push(entry.rel.clone());
+                // Tidy the folder it was in, if that left it empty.
+                let mut dir = entry.backup.parent();
+                while let Some(d) = dir {
+                    if std::fs::remove_dir(d).is_err() {
+                        break;
+                    }
+                    dir = d.parent().filter(|p| !p.ends_with("set-aside"));
+                }
+                continue;
+            }
+            report.kept_aside.push((entry.rel.clone(), entry.backup.clone()));
+            still.insert(0, entry.clone());
+        }
+        still
     }
 
     // -----------------------------------------------------------------------
@@ -5084,6 +5223,108 @@ mod tests {
         std::fs::remove_dir_all(&paths.home).ok();
     }
 
+    /// Another manager's older doorstop beside the executable is set aside
+    /// for the profile's own, where any other stranger's file is left alone.
+    /// Thunderstore Mod Manager's 2022 Doorstop v3 ignores the v4 arguments
+    /// Play passes, so leaving it meant a game that started with no mods.
+    #[test]
+    fn another_managers_doorstop_is_set_aside_for_the_profiles_own() {
+        let paths = scratch("old-doorstop");
+        let engine = Engine::open(paths.clone(), None).expect("engine");
+        let pack = bundled("repo.toml");
+        let target = pack.target("client").expect("client target").clone();
+
+        let staging = paths.home.join("staging");
+        std::fs::create_dir_all(&staging).expect("staging");
+        let mut profile = Profile::new("main", "repo");
+        let mut lock = Lock { profile: "main".to_string(), generated_ms: 0, mods: Vec::new() };
+        for (n, (file, body)) in [("winhttp.dll", "doorstop v4"), ("Plugin.dll", "a plugin")].iter().enumerate() {
+            let sha = ["c", "d"][n].repeat(64);
+            let src = staging.join(file);
+            std::fs::write(&src, body).expect("write");
+            engine.store.insert(&sha, &src, file, false).expect("store insert");
+            let id = ModId::project(crate::source::SourceKind::Local, format!("m{n}"));
+            profile.add(crate::profile::ModEntry::new(id.clone()));
+            lock.mods.push(crate::profile::LockEntry {
+                id,
+                version: "1.0".to_string(),
+                asset: file.to_string(),
+                url: String::new(),
+                sha256: sha,
+                size: body.len() as u64,
+                published_at: String::new(),
+                upstream: None,
+                trust: crate::trust::TrustReport {
+                    level: crate::TrustLevel::Unchecked,
+                    license: None,
+                    attested: false,
+                    readable_files: 0,
+                    data_files: 0,
+                    executable_files: 1,
+                    notes: Vec::new(),
+                },
+            });
+        }
+
+        let root = paths.home.join("REPO");
+        std::fs::create_dir_all(root.join("BepInEx/plugins")).expect("game dir");
+        std::fs::write(root.join("winhttp.dll"), "doorstop v3").expect("old doorstop");
+        std::fs::write(root.join("BepInEx/plugins/Plugin.dll"), "someone's own").expect("stranger");
+
+        // What the window asks about before activating is what activation moves.
+        assert_eq!(
+            engine.old_loader_files(&pack, &profile, &lock, &target, &root).unwrap(),
+            vec![PathBuf::from("winhttp.dll")]
+        );
+
+        let options = DeployOptions { force: false, assume_stopped: true };
+        let plan = engine.plan_instanced(&pack, &profile, &lock, &target, &root).expect("plan");
+        let report = engine.deploy(&pack, &target, &plan, &profile.id(), options).expect("deploy");
+
+        assert_eq!(std::fs::read_to_string(root.join("winhttp.dll")).unwrap(), "doorstop v4");
+        assert_eq!(report.injector_set_aside, vec![PathBuf::from("winhttp.dll")]);
+        assert!(
+            engine.old_loader_files(&pack, &profile, &lock, &target, &root).unwrap().is_empty(),
+            "once ours is in, there is nothing left to ask about"
+        );
+        let kept = report.set_aside_to.expect("where it went").join("winhttp.dll");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "doorstop v3", "set aside, not deleted");
+        // Only the injector: a stranger's plugin in the game folder is untouched.
+        assert_eq!(
+            std::fs::read_to_string(root.join("BepInEx/plugins/Plugin.dll")).unwrap(),
+            "someone's own"
+        );
+
+        // Re-activating the same profile sets nothing else aside and keeps
+        // the record of what is out.
+        let plan = engine.plan_instanced(&pack, &profile, &lock, &target, &root).expect("plan");
+        let again = engine.deploy(&pack, &target, &plan, &profile.id(), options).expect("redeploy");
+        assert!(again.injector_set_aside.is_empty());
+
+        // Deactivate puts it back where it was, and the copy is gone.
+        let report = engine.undeploy("repo", "client", options).expect("undeploy");
+        assert_eq!(report.put_back, vec![PathBuf::from("winhttp.dll")]);
+        assert_eq!(std::fs::read_to_string(root.join("winhttp.dll")).unwrap(), "doorstop v3");
+        assert!(!kept.exists(), "moved back, not copied");
+
+        // Something put in its place meanwhile wins: nothing is overwritten,
+        // and the original stays aside, reported.
+        engine.deploy(&pack, &target, &plan, &profile.id(), options).expect("deploy again");
+        crate::store::set_readonly(&root.join("winhttp.dll"), false);
+        std::fs::remove_file(root.join("winhttp.dll")).expect("unlink ours");
+        std::fs::write(root.join("winhttp.dll"), "someone reinstalled it").expect("newer");
+        let report = engine.undeploy("repo", "client", options).expect("undeploy");
+        assert_eq!(
+            std::fs::read_to_string(root.join("winhttp.dll")).unwrap(),
+            "someone reinstalled it",
+            "what is there now is never overwritten"
+        );
+        assert!(report.put_back.is_empty());
+        assert_eq!(report.kept_aside.len(), 1, "{report:?}");
+        assert_eq!(std::fs::read_to_string(&report.kept_aside[0].1).unwrap(), "doorstop v3");
+        std::fs::remove_dir_all(&paths.home).ok();
+    }
+
     /// Deactivating after the move, without activating there first, finds
     /// the files at the new place too.
     #[test]
@@ -5121,6 +5362,7 @@ mod tests {
                 mod_id: "local:mine".into(),
             }],
             created_dirs: vec![root.join("BepInEx/plugins")],
+            set_aside: Vec::new(),
         };
         let path = paths.manifest_file("valheim", &target.id);
         std::fs::create_dir_all(path.parent().unwrap()).expect("state dir");
@@ -5331,6 +5573,7 @@ mod tests {
             active: true,
             files: Vec::new(),
             created_dirs: Vec::new(),
+            set_aside: Vec::new(),
         }
         .save(&manifest_path)
         .expect("save manifest");

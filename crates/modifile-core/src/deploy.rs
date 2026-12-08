@@ -163,6 +163,19 @@ pub struct Manifest {
     /// Directories we created, deepest first, so cleanup can unwind them.
     #[serde(default)]
     pub created_dirs: Vec<PathBuf>,
+    /// Files of someone else's that activation moved out of the way, oldest
+    /// first, to be put back on deactivate.
+    #[serde(default)]
+    pub set_aside: Vec<SetAsideFile>,
+}
+
+/// A file activation moved out of the game folder, and where it went.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetAsideFile {
+    /// Where it was, relative to the game folder.
+    pub rel: PathBuf,
+    /// Where it is now, in Modifile's data folder.
+    pub backup: PathBuf,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -242,6 +255,15 @@ pub struct DeployReport {
     /// Destination paths we refused to touch, with the reason.
     pub skipped: Vec<(PathBuf, String)>,
     pub removed: usize,
+    /// Another manager's loader injector, moved out of the way so the
+    /// profile's own could go in, and where it was moved to.
+    pub injector_set_aside: Vec<PathBuf>,
+    pub set_aside_to: Option<PathBuf>,
+    /// On deactivate: set-aside files put back where they were.
+    pub put_back: Vec<PathBuf>,
+    /// On deactivate: set-aside files not put back, because something else
+    /// now sits in their place. Where they are kept.
+    pub kept_aside: Vec<(PathBuf, PathBuf)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -689,6 +711,9 @@ pub fn apply(
             active: true,
             files,
             created_dirs,
+            // Still out of the game folder; whoever deactivates last puts
+            // them back.
+            set_aside: previous.map(|m| m.set_aside.clone()).unwrap_or_default(),
         },
         report,
     ))
@@ -1042,6 +1067,7 @@ mod tests {
                 record("Vanished.dll", 10),
             ],
             created_dirs: vec![],
+            set_aside: vec![],
         };
 
         // Now make Edited.dll differ from what the manifest remembers.
@@ -1105,6 +1131,7 @@ mod tests {
             active: true,
             files: vec![record("Ours.dll", &ours), record("Replaced.dll", &theirs)],
             created_dirs: vec![],
+            set_aside: vec![],
         };
 
         // The author drops in their own build.
