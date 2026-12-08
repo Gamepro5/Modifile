@@ -81,6 +81,9 @@ pub enum ModpackSource {
         name: String,
         version: Option<String>,
     },
+    /// An r2modman / Thunderstore Mod Manager profile code: a key Thunderstore
+    /// keeps a shared profile under. Says nothing about the game.
+    ProfileCode(String),
 }
 
 impl ModpackSource {
@@ -92,6 +95,11 @@ impl ModpackSource {
     /// path fails immediately with the name you gave it.
     pub fn parse(input: &str) -> Self {
         let trimmed = input.trim();
+
+        // What r2modman's "export as code" shows: a bare key, no link.
+        if let Some(code) = crate::profilecode::code_in(trimmed) {
+            return ModpackSource::ProfileCode(code);
+        }
 
         // The ids search prints, so that what it tells you to run actually
         // runs. `modrinth:sodium-pack`, `curseforge:123456`.
@@ -196,6 +204,8 @@ struct StagedPack {
     /// Thunderstore's community slug, when the pack came from there. The only
     /// thing that says which game a Thunderstore pack is for.
     community: Option<String>,
+    /// What turning the source into a pack left out, worth telling.
+    notes: Vec<String>,
 }
 
 /// What importing a modpack produced.
@@ -2803,6 +2813,7 @@ impl Engine {
             size,
             name,
             community: None,
+            notes: Vec::new(),
         };
         match source {
             ModpackSource::Path(path) => {
@@ -2931,6 +2942,53 @@ impl Engine {
                     size,
                     name: asset_name,
                     community: listed_in.or_else(|| community.map(str::to_string)),
+                    notes: Vec::new(),
+                })
+            }
+            ModpackSource::ProfileCode(code) => {
+                let document = self
+                    .modrinth
+                    .http()
+                    .get_text(&crate::profilecode::url(code))
+                    .await?
+                    .ok_or_else(|| {
+                        Error::NotFound(format!(
+                            "a Thunderstore profile with the code {code}. Check it was copied \
+                             whole; codes also stop working after a while, so ask for a new one"
+                        ))
+                    })?;
+                let zip = crate::profilecode::decode(&document)?;
+                let tmp = self
+                    .paths
+                    .downloads()
+                    .join(format!("code-{code}-{}.zip", crate::paths::now_millis()));
+                let converted = crate::profilecode::to_pack(&zip, &tmp).and_then(|done| {
+                    let sha256 = crate::hash::sha256_file(&tmp)?;
+                    let size = std::fs::metadata(&tmp)?.len();
+                    let name = format!("{}.zip", sanitize_name(&done.name));
+                    self.store.insert(&sha256, &tmp, &name, true)?;
+                    Ok((done, sha256, size, name))
+                });
+                let _ = std::fs::remove_file(&tmp);
+                let (done, sha256, size, name) = converted?;
+                let mut notes = Vec::new();
+                if done.configs > 0 {
+                    notes.push(format!("{} config file(s) came with the profile", done.configs));
+                }
+                if !done.off.is_empty() {
+                    notes.push(format!(
+                        "{} mod(s) were switched off in the shared profile and were left out: {}",
+                        done.off.len(),
+                        done.off.join(", ")
+                    ));
+                }
+                Ok(StagedPack {
+                    sha256,
+                    size,
+                    name,
+                    // The code does not say; the game being imported into does.
+                    community: community.map(str::to_string),
+                    notes,
                 })
             }
         }
@@ -3249,6 +3307,7 @@ impl Engine {
             game_version: plan.game_version.clone(),
             loader: plan.loader.clone(),
             loader_version: plan.loader_version.clone(),
+            notes: staged.notes.clone(),
             ..Default::default()
         };
 
@@ -3626,7 +3685,8 @@ impl Engine {
             }
             // A file or a bare link says nothing about where newer versions
             // are published. It can still be updated from another file.
-            ModpackSource::Path(_) | ModpackSource::Url(_) => String::new(),
+            // A profile code is one snapshot; there is no newer one to fetch.
+            ModpackSource::Path(_) | ModpackSource::Url(_) | ModpackSource::ProfileCode(_) => String::new(),
         }
     }
 
@@ -4443,6 +4503,14 @@ mod modpack_source_tests {
         assert!(matches!(
             ModpackSource::parse("https://modrinth.com/modpack/fabulously-optimized"),
             ModpackSource::ModrinthProject(_)
+        ));
+    }
+
+    #[test]
+    fn an_r2modman_code_is_not_taken_for_a_path() {
+        assert!(matches!(
+            ModpackSource::parse("0193a8f2-5c1e-7d4b-9f00-1a2b3c4d5e6f"),
+            ModpackSource::ProfileCode(c) if c == "0193a8f2-5c1e-7d4b-9f00-1a2b3c4d5e6f"
         ));
     }
 

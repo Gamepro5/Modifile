@@ -227,7 +227,7 @@ removed again from its page; the ones Modifile ships are only ever unpinned.
 
 ### Coming from another mod manager
 
-**From another app…** (home page or a game's page), or `modifile migrate`,
+**From another app…** (home page, or **Import…** on a game's page), or `modifile migrate`,
 turns another manager's profile into a Modifile one. It finds them in their
 usual places, or reads any folder you point at:
 
@@ -253,7 +253,8 @@ CurseForge didn't manage get the usual
 [adopt / move out / leave](#mods-that-were-already-there) question.
 
 1. Pick your game from the rail down the left, or the **Choose a game** grid.
-2. **＋ New profile**, or **Import a modpack…** to start from someone else's.
+2. **＋ New profile**, or **Import…** to start from someone else's: pick where
+   it comes from (a store, an r2modman code, a file, a `.mfpack`, another app).
 3. **Browse mods** to search, or paste a link. **Check for updates** downloads
    them; **Activate** puts them in the game.
 4. Launch the game however you normally do, or press **▶ Play**, which gives
@@ -1200,7 +1201,14 @@ modifile pack add https://modrinth.com/modpack/fabulously-optimized/version/9TjR
 modifile pack add modrinth:fabulously-optimized          # newest version
 modifile pack add thunderstore:Blazed/REPO_The_God_Pack
 modifile pack add curseforge:1075252
+modifile pack add 0193a8f2-5c1e-7d4b-9f00-1a2b3c4d5e6f --game repo   # r2modman code
 ```
+
+**r2modman profile codes.** The code r2modman, Thunderstore Mod Manager or Gale
+gives you for "export profile as code" works too. A code doesn't say which game
+it is for, so the CLI needs `--game` (the app knows from the page you're on).
+The mods that were switched on come over at their exact versions, with the
+profile's config files; executables in a code are refused, as r2modman does.
 
 **Why the pinned versions matter.** A pack names an exact build of every mod,
 because that is the combination its author actually ran. Modifile keeps those
