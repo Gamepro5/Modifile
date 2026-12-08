@@ -99,6 +99,8 @@ export interface ForeignItem {
   evidence: string | null;
 }
 export interface ForeignSite { target: string; target_name: string; root: string; items: ForeignItem[] }
+/// Another manager's loader beside the game, in the way of the profile's own.
+export interface OldLoader { target: string; target_name: string; root: string; files: string[]; from: string | null }
 
 /// One mod that is in a profile more than once. `copies[0]` is the one to keep.
 export interface Duplicate { mod_id: string; name: string; copies: { id: string; version: string }[] }
@@ -421,6 +423,8 @@ export const api = {
   migrateProfile: (path: string, game: string | null, name: string | null) =>
     call<MigrateReport>("migrate_profile", { path, game, name }),
   foreignCheck: (game: string, name: string) => call<ForeignSite[]>("foreign_check", { game, name }),
+  loaderCheck: (game: string, name: string) => call<OldLoader[]>("loader_check", { game, name }),
+  loaderDelete: (game: string, name: string, target: string) => call<void>("loader_delete", { game, name, target }),
   profileHealth: (game: string, name: string) => call<Health>("profile_health", { game, name }),
   removalImpact: (game: string, name: string, ids: string[]) => call<Broken[]>("removal_impact", { game, name, ids }),
   /// Files in the client's mod folders the profile did not put there.

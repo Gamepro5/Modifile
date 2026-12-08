@@ -1,7 +1,7 @@
 <script lang="ts">
   import { open, save } from "@tauri-apps/plugin-dialog";
   import Thumb from "./Thumb.svelte";
-  import { api, bytes, loaderName, type ForeignSite, type ProfileView, type Summary, type SyncResult } from "./api";
+  import { api, bytes, loaderName, type ForeignSite, type OldLoader, type ProfileView, type Summary, type SyncResult } from "./api";
   import { ui, go, gameById, refreshGames, run, toast, isBusy, clearProgress, hintSeen, markHintSeen, type ProfileTab } from "./state.svelte";
   import ProgressBar from "./ProgressBar.svelte";
   import Icon from "./Icon.svelte";
@@ -16,6 +16,7 @@
   import UpdatesModal from "./UpdatesModal.svelte";
   import ForeignModal from "./ForeignModal.svelte";
   import LaunchGuard from "./LaunchGuard.svelte";
+  import OldLoaderModal from "./OldLoaderModal.svelte";
 
   let {
     game,
@@ -43,6 +44,21 @@
   let menu = $state(false);
   /// Mods found in the game folder that need an answer before activating.
   let foreign = $state<ForeignSite[] | null>(null);
+  /// Another manager's loader beside the game, asked about before activating
+  /// or playing, and what to carry on with once it is answered.
+  let oldLoaders = $state<{ loaders: OldLoader[]; then: () => void } | null>(null);
+
+  /// Ask about another manager's loader first, if there is one; then go on.
+  async function loaderFirst(then: () => void) {
+    let loaders: OldLoader[] = [];
+    try {
+      loaders = await api.loaderCheck(game, name);
+    } catch {
+      /* activating says what it did either way */
+    }
+    if (loaders.length) oldLoaders = { loaders, then };
+    else then();
+  }
   // An online game's anti-cheat warning, asked once per game before mods
   // first go into its folder.
   let onlineAsk = $state(false);
@@ -148,7 +164,11 @@
   /// before starting the game. The game waits until they are dealt with.
   let launchStrays = $state<ForeignSite[] | null>(null);
 
-  async function play() {
+  function play() {
+    loaderFirst(playChecked);
+  }
+
+  async function playChecked() {
     let found: ForeignSite[] = [];
     try {
       found = await api.launchCheck(game, name);
@@ -192,10 +212,20 @@
       refreshGames();
       return;
     }
+    startActivate();
+  }
+
+  /// Activate, asking first whatever needs asking: an online game's risk,
+  /// another manager's loader, mods already in the folder.
+  function startActivate() {
     if (gameView?.online && !hintSeen(`online:${game}`)) {
       onlineAsk = true;
       return;
     }
+    loaderFirst(activateChecked);
+  }
+
+  async function activateChecked() {
     // Mods already in the folder that are not ours: ask first, once each.
     const found = await run(`act-${key}`, "Looking at the game folder", () => api.foreignCheck(game, name));
     const unseen = (found ?? [])
@@ -211,7 +241,7 @@
   function acceptOnlineRisk() {
     markHintSeen(`online:${game}`);
     onlineAsk = false;
-    toggleActive();
+    startActivate();
   }
 
   async function activate(download: boolean) {
@@ -398,7 +428,7 @@
         <AddTab {view} game={gameView} {downloading}
           onadded={() => { reload(); loadSummaries(); autoDownload(); }} />
       {:else if tab === "installs"}
-        <InstallsTab {view} game={gameView} onchange={reload} />
+        <InstallsTab {view} game={gameView} onchange={reload} onactivate={startActivate} />
       {:else if tab === "configs"}
         <ConfigsTab {view} />
       {:else}
@@ -432,6 +462,11 @@
         if (download) await autoDownload();
         await startGame();
       }} />
+  {/if}
+  {#if oldLoaders}
+    {@const next = oldLoaders.then}
+    <OldLoaderModal {game} {name} loaders={oldLoaders.loaders}
+      onproceed={() => { oldLoaders = null; next(); }} onclose={() => (oldLoaders = null)} />
   {/if}
   {#if foreign}
     <ForeignModal {game} {name} sites={foreign} canOwn={shared.some((s) => s.can_own)}
