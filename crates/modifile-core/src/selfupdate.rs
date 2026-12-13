@@ -761,6 +761,9 @@ def456 *modifile-v1.0-x86_64-windows.zip
         }
     }
 
+    // Unix paths: "/home/u/..." has no drive letter, so Windows never calls it
+    // absolute. AppImages only run on Linux anyway.
+    #[cfg(unix)]
     #[test]
     fn appimage_is_believed_only_from_inside_its_mount() {
         let appimage = PathBuf::from("/home/u/Downloads/modifile-2.1-x86_64-linux.AppImage");
