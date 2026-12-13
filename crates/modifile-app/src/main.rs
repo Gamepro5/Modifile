@@ -2416,6 +2416,19 @@ async fn export_pack(state: State<'_, App>, game: String, name: String, path: St
         .map_err(err)
 }
 
+/// Write a Minecraft profile as a Prism Launcher instance zip, mods included.
+#[tauri::command(rename_all = "snake_case")]
+async fn export_prism(state: State<'_, App>, game: String, name: String, path: String) -> Res<modifile_core::prism::Report> {
+    let paths = state.paths.clone();
+    off_thread(state.engine.clone(), move |engine| async move {
+        let engine = engine.read().await;
+        let pack = pack_of(&engine, &game)?;
+        let profile = load_profile(&paths, &game, &name)?;
+        engine.export_prism(pack, &profile, Path::new(&path)).map_err(err)
+    })
+    .await
+}
+
 // ---------------------------------------------------------------------------
 // Settings files (configs)
 // ---------------------------------------------------------------------------
@@ -2696,6 +2709,39 @@ async fn app_update_install(state: State<'_, App>) -> Res<String> {
         Ok(available.version)
     })
     .await
+}
+
+/// Whether Modifile is installed as an app for this user (Linux).
+#[tauri::command]
+fn desktop_status() -> modifile_core::desktop::Status {
+    modifile_core::desktop::status()
+}
+
+/// Install this Modifile as an app: launcher entry, icon, `modifile` on PATH,
+/// and a writable home for updates. Linux only; Windows has its setup program.
+#[tauri::command]
+async fn desktop_install() -> Res<modifile_core::desktop::Report> {
+    tauri::async_runtime::spawn_blocking(modifile_core::desktop::install)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
+}
+
+/// Start the installed copy and close this one, so the window the user keeps
+/// using is the one that updates in place.
+#[tauri::command]
+fn open_installed(app: AppHandle) -> Res<()> {
+    let layout = modifile_core::desktop::Layout::for_user().map_err(err)?;
+    // This process's AppImage variables describe the copy being left behind.
+    std::process::Command::new(&layout.gui)
+        .env_remove("APPIMAGE")
+        .env_remove("APPDIR")
+        .env_remove("ARGV0")
+        .env_remove("OWD")
+        .spawn()
+        .map_err(|e| format!("could not start {}: {e}", layout.gui.display()))?;
+    app.exit(0);
+    Ok(())
 }
 
 /// Called by the page once it has drawn and loaded the game list. Does
@@ -3071,8 +3117,12 @@ fn main() {
             set_launch_command,
             set_launch_options,
             mfpack_info,
+            export_prism,
             app_update_check,
             app_update_install,
+            desktop_status,
+            desktop_install,
+            open_installed,
             relaunch,
             smoke_done,
             take_nexus_links,

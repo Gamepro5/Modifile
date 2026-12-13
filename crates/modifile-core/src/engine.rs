@@ -2351,6 +2351,127 @@ impl Engine {
         Ok(bundle)
     }
 
+    /// Write a Minecraft profile out as a Prism Launcher instance zip.
+    ///
+    /// The game folder gets exactly what Play would put in this profile's own
+    /// folder — the same deploy plan, so the two cannot drift — and then the
+    /// profile's settings over the top: the saved copy, or the copy in the
+    /// profile's folder where that one is newer, since that is where the game
+    /// writes while it runs. See [`crate::prism`] for the format.
+    pub fn export_prism(
+        &self,
+        pack: &CompiledPack,
+        profile: &Profile,
+        path: &std::path::Path,
+    ) -> Result<crate::prism::Report> {
+        if !Self::is_minecraft(pack) {
+            return Err(Error::other(format!(
+                "Prism Launcher runs Minecraft only, and `{}` is a {} profile.",
+                profile.name, pack.pack.game.name
+            )));
+        }
+        let game_version = profile.game_version.clone().ok_or_else(|| {
+            Error::other(format!(
+                "`{}` has no Minecraft version set, so Prism would not know which game to \
+                 download. Choose one for the profile first.",
+                profile.name
+            ))
+        })?;
+        let loader = match &profile.loader {
+            None => None,
+            Some(loader) => {
+                let version = profile
+                    .loader_version
+                    .clone()
+                    .or_else(|| self.installed_loader_version(pack, profile))
+                    .ok_or_else(|| {
+                        Error::other(format!(
+                            "`{}` uses {loader} but no {loader} version has been chosen or \
+                             installed yet. Pick one for the profile (or press Play once), \
+                             then export again.",
+                            profile.name
+                        ))
+                    })?;
+                Some((loader.clone(), version))
+            }
+        };
+        let target = pack
+            .target("client")
+            .cloned()
+            .ok_or_else(|| Error::other("this game pack has no client target"))?;
+
+        let lock = Lock::load(&self.paths.lock_file(&profile.id()))?;
+        let instance_dir = self.paths.instance_dir(&profile.id());
+        // The plan wants the game's own folder for files that must live there;
+        // Minecraft has none, and the person exporting may not have the game
+        // installed at all, so the profile's folder stands in.
+        let root = self
+            .targets(pack, profile)
+            .into_iter()
+            .find(|(t, _)| t.id == target.id)
+            .and_then(|(_, root)| root)
+            .unwrap_or_else(|| instance_dir.clone());
+        let plan = deploy::plan(
+            pack,
+            &target,
+            &root,
+            Some(&instance_dir),
+            profile,
+            &lock,
+            &self.store,
+        )?;
+
+        let mut files = std::collections::BTreeMap::new();
+        for file in &plan.files {
+            if file.base != deploy::Base::Instance {
+                continue;
+            }
+            files.insert(file.rel.to_string_lossy().replace('\\', "/"), file.src.clone());
+        }
+
+        // Settings: newest of the saved copy and the profile folder's, per file.
+        for (name, saved_dir) in self.config_dirs(pack, &profile.id(), &target) {
+            let live_dir = instance_dir.join(&name);
+            let mut rels = state::list_files(&saved_dir);
+            rels.extend(state::list_files(&live_dir));
+            rels.sort();
+            rels.dedup();
+            for rel in rels {
+                let (saved, live) = (saved_dir.join(&rel), live_dir.join(&rel));
+                let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+                let src = match (modified(&saved), modified(&live)) {
+                    (Some(s), Some(l)) => if l > s { live } else { saved },
+                    (Some(_), None) => saved,
+                    (None, Some(_)) => live,
+                    (None, None) => continue,
+                };
+                let key = std::path::Path::new(&name)
+                    .join(&rel)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                files.insert(key, src);
+            }
+        }
+
+        let enabled = profile.mods.iter().filter(|m| m.enabled).count();
+        let memory_mb = profile
+            .launch
+            .memory_mb
+            .or(profile.launch.pack_memory_mb)
+            .or_else(|| pack.pack.launch.memory.as_ref().map(|rule| rule.suggest(enabled, 0)));
+
+        let instance = crate::prism::Instance {
+            name: profile.name.clone(),
+            game_version,
+            loader,
+            memory_mb,
+            jvm_args: profile.launch.args.clone(),
+            icon: std::fs::read(self.paths.profile_icon(&profile.id())).ok(),
+            files,
+        };
+        crate::prism::write(path, &instance)
+    }
+
     /// Open a `.mfpack`.
     ///
     /// Decided by what the file *is* rather than what it is called, so a pack
@@ -2840,7 +2961,8 @@ impl Engine {
         &self,
         available: &crate::selfupdate::Available,
     ) -> Result<crate::selfupdate::Applied> {
-        let dir = crate::selfupdate::install_dir()?;
+        let target = crate::selfupdate::install_target()?;
+        let dir = target.dir.clone();
 
         // Fail before downloading 12 MB rather than after.
         let probe = dir.join(format!(".modifile-write-test-{}", crate::paths::now_millis()));
@@ -2862,7 +2984,7 @@ impl Engine {
         )
         .await?;
 
-        let report = crate::selfupdate::apply(&archive, &dir);
+        let report = crate::selfupdate::apply(&archive, &target);
         // The archive is large and has done its job either way.
         let _ = std::fs::remove_file(&archive);
         if report.is_ok() {
@@ -2873,8 +2995,8 @@ impl Engine {
 
     /// Remove binaries parked aside by a previous update. Called at startup.
     pub fn tidy_after_update(&self) -> usize {
-        crate::selfupdate::install_dir()
-            .map(|dir| crate::selfupdate::cleanup(&dir))
+        crate::selfupdate::install_target()
+            .map(|target| crate::selfupdate::cleanup(&target))
             .unwrap_or(0)
     }
 

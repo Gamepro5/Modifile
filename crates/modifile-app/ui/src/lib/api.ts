@@ -335,6 +335,23 @@ export interface PackUpdate {
 
 export interface ConfigFile { target: string; rel: string }
 
+/** Is Modifile installed as an app for this user (Linux only). */
+export interface DesktopStatus {
+  supported: boolean;
+  installed: boolean;
+  running_installed: boolean;
+  location: string;
+  running_from: string;
+}
+
+export interface DesktopReport {
+  location: string;
+  gui: string;
+  cli_on_path: boolean;
+  path_needs_login: boolean;
+  notes: string[];
+}
+
 export interface Settings {
   github_token: boolean;
   curseforge_key: boolean;
@@ -476,6 +493,8 @@ export const api = {
   packUpdatePreview: (game: string, name: string, source: string | null) =>
     call<PackUpdate>("pack_update_preview", { game, name, source }),
   packUpdateApply: (game: string, name: string) => call<void>("pack_update_apply", { game, name }),
+  exportPrism: (game: string, name: string, path: string) =>
+    call<{ path: string; files: number; bytes: number }>("export_prism", { game, name, path }),
   exportPack: (game: string, name: string, path: string, include_configs: boolean) =>
     call<void>("export_pack", { game, name, path, include_configs }),
 
@@ -500,6 +519,9 @@ export const api = {
   appUpdateCheck: () => call<AppUpdate | null>("app_update_check"),
   appUpdateInstall: () => call<string>("app_update_install"),
   relaunch: () => call<void>("relaunch"),
+  desktopStatus: () => call<DesktopStatus>("desktop_status"),
+  desktopInstall: () => call<DesktopReport>("desktop_install"),
+  openInstalled: () => call<void>("open_installed"),
   smokeDone: () => call<void>("smoke_done"),
   takeNexusLinks: () => call<string[]>("take_nexus_links"),
   nexusLink: (link: string) => call<NexusLink>("nexus_link", { link }),

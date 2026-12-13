@@ -303,6 +303,17 @@
     }
   }
 
+  async function exportPrism() {
+    menu = false;
+    const path = await save({ defaultPath: `${name} (Prism).zip`, filters: [{ name: "Prism Launcher instance", extensions: ["zip"] }] });
+    if (!path) return;
+    const report = await run("export-prism", "Packing for Prism Launcher", () => api.exportPrism(game, name, path));
+    if (report) {
+      toast("good", `Saved (${bytes(report.bytes)}). In Prism Launcher: Add Instance → Import, and pick this file. `
+        + "Prism downloads Minecraft and the loader itself, so it works without Modifile or Minecraft installed.", 12000);
+    }
+  }
+
   const tabs: { id: ProfileTab; label: string; icon: string }[] = [
     { id: "mods", label: "Mods", icon: "list" },
     { id: "add", label: "Add mods", icon: "plus" },
@@ -398,6 +409,9 @@
                 <button class="ghost" onclick={() => { menu = false; chooseIcon(); }}>{view.icon ? "Change picture…" : "Set picture…"}</button>
                 {#if view.icon}<button class="ghost" onclick={() => { menu = false; removeIcon(); }}>Remove picture</button>{/if}
                 <button class="ghost" onclick={exportPack}>Save as a modpack…</button>
+                {#if game === "minecraft"}
+                  <button class="ghost" onclick={exportPrism} disabled={isBusy("export-prism")}>Export for Prism Launcher…</button>
+                {/if}
                 <button class="ghost" onclick={() => { menu = false; modal = "pack"; }}>
                   {view.origin?.updatable ? "Update the modpack…" : "Update from a pack file (.mfpack, .mrpack)…"}
                 </button>
