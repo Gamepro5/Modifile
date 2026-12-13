@@ -60,8 +60,11 @@ pub fn message(title: &str, text: &str, ask: bool) -> bool {
 }
 
 /// The command-line Modifile beside this program, if it is there.
+///
+/// Beside the file the user started, that is: inside an AppImage
+/// `current_exe()` is in a read-only mount that holds no CLI.
 fn cli_beside() -> Option<PathBuf> {
-    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let dir = modifile_core::selfupdate::running_program().ok()?.parent()?.to_path_buf();
     let cli = dir.join(if cfg!(windows) { "modifile.exe" } else { "modifile" });
     cli.is_file().then_some(cli)
 }
@@ -261,8 +264,14 @@ fn install_webview2(dir: &Path) -> Result<(), String> {
 /// The file to start after an update. The swap renames the running binary to
 /// `<name>.old-<time>`; if the system reports that name for this process,
 /// the fresh binary is the one under the original name.
+///
+/// From an AppImage this is the AppImage file, which an update has just
+/// replaced. `current_exe()` would be the binary inside the mount of the *old*
+/// AppImage, and restarting that would bring the old version straight back.
 pub fn relaunch_target() -> std::io::Result<PathBuf> {
-    Ok(unparked(&std::env::current_exe()?))
+    let program = modifile_core::selfupdate::running_program()
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    Ok(unparked(&program))
 }
 
 fn unparked(exe: &Path) -> PathBuf {

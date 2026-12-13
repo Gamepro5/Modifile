@@ -242,6 +242,12 @@ enum Command {
         /// A line describing the setup, shown on import.
         #[arg(long, default_value = "")]
         note: String,
+        /// Minecraft only: write a Prism Launcher instance (.zip) instead, for
+        /// people who have neither Modifile nor Minecraft installed. Prism signs
+        /// in, downloads the game, Java and the loader; the mods are inside.
+        /// Import it in Prism with Add Instance → Import.
+        #[arg(long, conflicts_with_all = ["no_configs", "note"])]
+        prism: bool,
     },
     /// Create a profile from a file someone sent you.
     Import {
@@ -357,6 +363,16 @@ enum Command {
         #[arg(long)]
         automatic: Option<bool>,
     },
+    /// Install Modifile as an app for this user (Linux): an entry in the app
+    /// launcher, `modifile` on PATH, and updates that land somewhere writable.
+    ///
+    /// Copies the app and the CLI into ~/.local/lib/modifile, links
+    /// ~/.local/bin/modifile, and adds a launcher entry and icon. Nothing
+    /// outside your home folder, no root. On Windows the setup program does
+    /// this instead.
+    InstallApp,
+    /// Remove what `install-app` added. Profiles, downloads and settings stay.
+    UninstallApp,
     /// Show or change what Modifile is willing to install.
     ///
     /// By default it refuses a mod that ships a compiled file, publishes no
@@ -700,7 +716,14 @@ fn run() -> Result<()> {
             out,
             no_configs,
             note,
-        } => cmd_export(&engine, &profile, out, !no_configs, note),
+            prism,
+        } => {
+            if prism {
+                cmd_export_prism(&engine, &profile, out)
+            } else {
+                cmd_export(&engine, &profile, out, !no_configs, note)
+            }
+        }
         Command::Import { file, name, latest } => {
             cmd_import(&engine, &file, name.as_deref(), !latest)
         }
@@ -793,10 +816,31 @@ fn run() -> Result<()> {
             check_on_startup,
             automatic,
         )),
+        Command::InstallApp => cmd_install_app(),
+        Command::UninstallApp => cmd_uninstall_app(),
         Command::Trust { allow_no_source } => cmd_trust(&mut engine, allow_no_source),
         Command::Storage { clean } => cmd_storage(&engine, clean),
         Command::Gc => cmd_gc(&engine),
     }
+}
+
+fn cmd_export_prism(engine: &Engine, name: &str, out: Option<PathBuf>) -> Result<()> {
+    let profile = load_profile(engine, name)?;
+    let pack = engine.pack_for(&profile)?;
+    let path = out.unwrap_or_else(|| {
+        PathBuf::from(format!("{} (Prism).zip", modifile_core::engine::sanitize_name(&profile.name)))
+    });
+    println!("Packing {} for Prism Launcher…", profile.name);
+    let report = engine.export_prism(pack, &profile, &path)?;
+    println!(
+        "Wrote {}: {} file(s), {}.",
+        report.path,
+        report.files,
+        format_bytes(report.bytes)
+    );
+    println!("In Prism Launcher: Add Instance → Import → choose this file. It signs in,");
+    println!("downloads Minecraft and the loader itself; nobody needs Modifile or Minecraft.");
+    Ok(())
 }
 
 fn cmd_export(
@@ -1067,6 +1111,39 @@ async fn cmd_selfupdate(
         );
     }
     println!("Restart Modifile to use the new version.");
+    Ok(())
+}
+
+fn cmd_install_app() -> Result<()> {
+    let report = modifile_core::desktop::install()?;
+    println!("Installed Modifile in {}.", report.location);
+    println!("  It is in your app launcher as Modifile.");
+    if report.cli_on_path {
+        println!("  `modifile` is on your PATH (~/.local/bin/modifile).");
+        if report.path_needs_login {
+            println!(
+                "  ~/.local/bin is not on this session's PATH yet. Log out and back in, \
+                 or add it to PATH in your shell's profile."
+            );
+        }
+    }
+    for note in &report.notes {
+        println!("  {note}");
+    }
+    println!("Updates now install there. The copy you ran this from can be deleted.");
+    Ok(())
+}
+
+fn cmd_uninstall_app() -> Result<()> {
+    let removed = modifile_core::desktop::uninstall()?;
+    if removed.is_empty() {
+        println!("Modifile was not installed as an app; nothing to remove.");
+    } else {
+        for path in &removed {
+            println!("  removed {path}");
+        }
+        println!("Uninstalled. Your profiles, downloads and settings are untouched.");
+    }
     Ok(())
 }
 

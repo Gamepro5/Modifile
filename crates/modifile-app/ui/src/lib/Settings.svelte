@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, GITHUB_TOKEN_URL, CURSEFORGE_KEY_URL, type Settings } from "./api";
+  import { api, GITHUB_TOKEN_URL, CURSEFORGE_KEY_URL, type Settings, type DesktopStatus } from "./api";
   import { run, toast, openFolder, openLink, ui, checkAppUpdate, installAppUpdate, isBusy, resetHints } from "./state.svelte";
   import Icon from "./Icon.svelte";
   import { zoom, setZoom, DEFAULT_ZOOM } from "./zoom.svelte";
@@ -22,6 +22,20 @@
       load();
     }
   }
+  let desktop = $state<DesktopStatus | null>(null);
+  api.desktopStatus().then((d) => (desktop = d)).catch(() => {});
+
+  async function installApp() {
+    const report = await run("desktop-install", "Installing Modifile", () => api.desktopInstall());
+    if (!report) return;
+    desktop = await api.desktopStatus();
+    const path = report.cli_on_path
+      ? report.path_needs_login ? " `modifile` is on PATH after your next login." : " `modifile` is on your PATH."
+      : "";
+    toast("good", `Installed. Modifile is in your app launcher.${path}`, 9000);
+    for (const note of report.notes) toast("info", note, 9000);
+  }
+
   async function clean() {
     const freed = await run("gc", "Cleaning downloads", () => api.cleanDownloads());
     if (freed) toast("good", `Removed ${freed}.`);
@@ -123,6 +137,39 @@
         <button class="small ghost" onclick={() => openFolder(s!.data_dir)}><Icon name="folder" size={16} />Open</button>
       </div>
     </section>
+    {#if desktop?.supported}
+      <section class="card">
+        <h2>Install</h2>
+        {#if desktop.running_installed}
+          <div class="row">
+            <span class="grow">Modifile is installed as an app, in <code>{desktop.location}</code>. Updates install there.</span>
+            <button class="small ghost" onclick={installApp} disabled={isBusy("desktop-install")}>Repair launcher entry</button>
+          </div>
+        {:else}
+          <div class="row">
+            <span class="grow">
+              {#if desktop.installed}
+                An installed Modifile exists, but this window is running from <code>{desktop.running_from}</code>.
+              {:else}
+                This Modifile is running from <code>{desktop.running_from}</code>. Install it to get it in your app
+                launcher, <code>modifile</code> in the terminal, and updates that install themselves.
+              {/if}
+              <span class="small muted">Everything goes in your home folder; no password needed. Your profiles stay where they are.</span>
+            </span>
+            {#if desktop.installed}
+              <button onclick={installApp} disabled={isBusy("desktop-install")}>Replace with this one</button>
+              <button class="primary" onclick={() => api.openInstalled().catch((e) => toast("error", String(e)))}>Open installed</button>
+            {:else}
+              <button class="primary" onclick={installApp} disabled={isBusy("desktop-install")}>
+                {isBusy("desktop-install") ? "Installing…" : "Install as an app"}</button>
+            {/if}
+          </div>
+          {#if desktop.installed}
+            <span class="small muted">You can delete the copy you are running now.</span>
+          {/if}
+        {/if}
+      </section>
+    {/if}
     <section class="card">
       <h2>Updates</h2>
       <div class="row">
