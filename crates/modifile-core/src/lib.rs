@@ -12,6 +12,7 @@
 //!    ladder that refuses to pretend a compiled binary is readable source.
 
 pub mod deploy;
+pub mod desktop;
 pub mod engine;
 pub mod error;
 /// Game artwork from Steam and Discord's catalogue, kept current by them.
@@ -41,6 +42,7 @@ pub mod pack;
 /// Moving a modpack profile to a newer version of its pack.
 pub mod packupdate;
 pub mod paths;
+pub mod prism;
 pub mod process;
 pub mod profile;
 /// r2modman's "export as code": a Thunderstore key standing for a profile.

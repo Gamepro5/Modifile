@@ -65,7 +65,7 @@ Prebuilt releases for Windows and Linux are on the
 |---|---|
 | `…-x86_64-windows-setup.exe` | Windows: installs Modifile for your user (no admin prompt), adds it to the Start menu and Windows search, puts `modifile` on your PATH, and registers it under **Settings → Apps** so it can be uninstalled like anything else |
 | `…-x86_64-windows.zip` | Windows, portable: unpack anywhere and run |
-| `…-x86_64-linux.tar.gz` | Linux: unpack and run |
+| `…-x86_64-linux.tar.gz` | Linux: unpack, run, then **Settings → Install** (or `./modifile install-app`) to install it properly |
 
 The archives hold both binaries and depend on nothing else. The Linux build is
 made on Ubuntu 22.04, so glibc 2.35 or newer is enough. Verify a download
@@ -75,6 +75,16 @@ Installed or unzipped, Modifile updates itself the same way (see
 [Modifile updates itself](#modifile-updates-itself)). Uninstalling removes the program, its
 shortcuts and its PATH entry, and nothing else: your profiles, downloads and
 settings in `%APPDATA%\modifile` stay, as do mods already deployed into games.
+
+**Installing on Linux** is the same idea as the Windows setup program, done the
+freedesktop way and only for your user: no root, nothing outside your home
+folder. Run the app from wherever you unpacked it and press **Settings →
+Install → Install as an app**, or run `./modifile install-app` from that folder.
+That puts the programs in `~/.local/lib/modifile`, links
+`~/.local/bin/modifile` so the command works in any terminal, and adds Modifile
+to your app launcher with its icon. Updates install there from then on, and the
+folder you unpacked can be deleted. `modifile uninstall-app` takes exactly
+those files back out; profiles, downloads and settings stay.
 
 Or build it yourself; see [Building](#building).
 
@@ -1005,6 +1015,25 @@ Supported, but on CurseForge's terms rather than ours:
 For most mods, searching Modrinth or GitHub finds the same thing without any of
 that.
 
+### Sending a Minecraft pack to someone without Modifile (Prism Launcher)
+
+A `.mfpack` needs Modifile on the other end, and Modifile then needs the
+official Minecraft launcher. [Prism Launcher](https://prismlauncher.org/) does
+the whole job itself: it signs in with a Microsoft account and downloads
+Minecraft, Java and the mod loader. So for a friend who has neither, export the
+profile as a Prism instance:
+
+```sh
+modifile export "Homestead" --prism          # -> Homestead (Prism).zip
+```
+
+or the profile's ⋯ menu → **Export for Prism Launcher…**. They open Prism,
+**Add Instance → Import**, and pick the zip. It holds the Minecraft version and
+loader, your memory setting and picture, and a game folder with exactly what
+Play would install (the same plan, so the two cannot drift) plus your newest
+settings. The mods travel as files, not links: no CurseForge key and nothing to
+resolve on their end, at the cost of a zip as big as the mods.
+
 ## Modifile updates itself
 
 Modifile checks its own GitHub releases when it starts, and offers a newer
@@ -1025,7 +1054,10 @@ switches and a **Check now**.
 **Moving to the new app is an ordinary update.** The Tauri app is published as
 `modifile-gui` (`.exe` on Windows; on Linux, an AppImage under that name), the
 name every install already has, so an older copy updates straight onto it:
-same folder, same shortcuts, same data. Downloads have an hour, not a minute:
+same folder, same shortcuts, same data. Run from an AppImage, the update
+replaces the AppImage file you started, under whatever name you saved it as.
+(It used to try to write inside the AppImage's own read-only mount and fail.)
+Downloads have an hour, not a minute:
 a stall is what fails one, not a slow line.
 
 **It stays updatable even when the window cannot open.** Before the window is

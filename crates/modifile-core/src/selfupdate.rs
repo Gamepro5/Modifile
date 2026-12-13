@@ -304,24 +304,111 @@ pub struct Applied {
     pub left_behind: usize,
 }
 
+/// The program file the user actually started.
+///
+/// Usually that is `current_exe()`. On Linux the desktop app ships as an
+/// AppImage, and an AppImage runs by mounting itself read-only under
+/// `/tmp/.mount_*` and starting the binary inside — so `current_exe()` names a
+/// file in that mount, which nothing can write to and which disappears when the
+/// app closes. The file the user launched is in `$APPIMAGE`.
+///
+/// `$APPIMAGE` alone proves nothing: it is inherited by everything the app
+/// starts, a terminal included, so a `modifile` typed into that terminal would
+/// see it too. It is only believed when this process really is running from
+/// inside the mount `$APPDIR` names.
+pub fn running_program() -> Result<PathBuf> {
+    let exe = std::env::current_exe().ctx("finding this program's own path")?;
+    Ok(appimage_file(&exe).unwrap_or(exe))
+}
+
+/// The AppImage this process was started from, if it was.
+pub fn appimage_file(exe: &Path) -> Option<PathBuf> {
+    let appimage = PathBuf::from(std::env::var_os("APPIMAGE")?);
+    let appdir = PathBuf::from(std::env::var_os("APPDIR")?);
+    appimage_from(exe, appimage, appdir)
+}
+
+fn appimage_from(exe: &Path, appimage: PathBuf, appdir: PathBuf) -> Option<PathBuf> {
+    if appdir.as_os_str().is_empty() || !exe.starts_with(&appdir) || !appimage.is_absolute() {
+        return None;
+    }
+    Some(appimage)
+}
+
+/// Where an update goes, and which file each binary in the archive replaces.
+#[derive(Debug, Clone)]
+pub struct InstallTarget {
+    pub dir: PathBuf,
+    /// `(name in the release archive, file name on disk)`.
+    pub files: Vec<(String, String)>,
+}
+
+impl InstallTarget {
+    fn disk_name(&self, archive_name: &str) -> Option<&str> {
+        self.files
+            .iter()
+            .find(|(a, _)| a == archive_name)
+            .map(|(_, d)| d.as_str())
+    }
+}
+
+/// Where this Modifile is installed, and what an update replaces there.
+///
+/// From an unpacked archive or the Windows installer, that is both binaries
+/// under their own names in the program's directory. From an AppImage it is
+/// the AppImage file itself, under whatever name it was saved as —
+/// `modifile-2.1-x86_64-linux.AppImage` in Downloads is as valid as
+/// `modifile-gui` — plus the command-line `modifile` only when one already
+/// sits beside it. An update is not a reason to drop a second program into
+/// someone's Downloads folder.
+pub fn install_target() -> Result<InstallTarget> {
+    let exe = std::env::current_exe().ctx("finding this program's own path")?;
+    target_for(&exe, appimage_file(&exe))
+}
+
+fn target_for(exe: &Path, appimage: Option<PathBuf>) -> Result<InstallTarget> {
+    let program = appimage.clone().unwrap_or_else(|| exe.to_path_buf());
+    let dir = program
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| Error::other("this program has no containing directory"))?;
+
+    let Some(appimage) = appimage else {
+        return Ok(InstallTarget {
+            dir,
+            files: binary_names()
+                .iter()
+                .map(|n| (n.to_string(), n.to_string()))
+                .collect(),
+        });
+    };
+
+    let gui = appimage
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| Error::other("the AppImage path has no file name"))?;
+    let mut files = vec![("modifile-gui".to_string(), gui)];
+    if dir.join("modifile").is_file() {
+        files.push(("modifile".to_string(), "modifile".to_string()));
+    }
+    Ok(InstallTarget { dir, files })
+}
+
 /// Where this Modifile is installed.
 pub fn install_dir() -> Result<PathBuf> {
-    let exe = std::env::current_exe().ctx("finding this program's own path")?;
-    exe.parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| Error::other("this program has no containing directory"))
+    Ok(install_target()?.dir)
 }
 
 /// Replace the installed binaries with the ones in `archive`.
 ///
-/// Only the files in `binary_names` are written, whatever else the archive
+/// Only the files `target` names are written, whatever else the archive
 /// holds. An update is not an opportunity to drop arbitrary files into a
 /// directory on someone's machine.
-pub fn apply(archive: &Path, dir: &Path) -> Result<Applied> {
-    let wanted = binary_names();
-    let staged = extract_binaries(archive, dir, wanted)?;
+pub fn apply(archive: &Path, target: &InstallTarget) -> Result<Applied> {
+    let staged = extract_binaries(archive, target)?;
 
     if staged.is_empty() {
+        let wanted: Vec<&str> = target.files.iter().map(|(a, _)| a.as_str()).collect();
         return Err(Error::other(format!(
             "{} contains none of the expected binaries ({}). Refusing to install it.",
             archive.display(),
@@ -331,8 +418,8 @@ pub fn apply(archive: &Path, dir: &Path) -> Result<Applied> {
 
     let mut report = Applied::default();
     for (name, new_path) in staged {
-        let target = dir.join(&name);
-        match swap(&new_path, &target) {
+        let dest = target.dir.join(&name);
+        match swap(&new_path, &dest) {
             Ok(left) => {
                 report.replaced.push(name);
                 if left {
@@ -432,17 +519,25 @@ pub fn record_installed_version(_dir: &Path, _version: &str) {}
 ///
 /// Called at startup. Silent: a leftover that cannot be removed yet is not
 /// worth telling anybody about, it will go on the launch after this one.
-pub fn cleanup(dir: &Path) -> usize {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+pub fn cleanup(target: &InstallTarget) -> usize {
+    let Ok(entries) = std::fs::read_dir(&target.dir) else {
         return 0;
     };
+    // `swap` parks `name` as `name.with_extension("old-…")`, so the prefix to
+    // look for is the same path with its extension taken off. Precise on
+    // purpose: `modifile.old-` must not match `modifile-gui.old-`.
+    let prefixes: Vec<String> = target
+        .files
+        .iter()
+        .map(|(_, disk)| {
+            let stem = Path::new(disk).with_extension("");
+            format!("{}.old-", stem.to_string_lossy())
+        })
+        .collect();
     let mut removed = 0;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let parked = name.contains(".old-")
-            && binary_names()
-                .iter()
-                .any(|b| name.starts_with(b.split('.').next().unwrap_or(b)));
+        let parked = prefixes.iter().any(|p| name.starts_with(p.as_str()));
         if parked && std::fs::remove_file(entry.path()).is_ok() {
             removed += 1;
         }
@@ -450,13 +545,10 @@ pub fn cleanup(dir: &Path) -> usize {
     removed
 }
 
-/// Pull the wanted binaries out of the archive, as `<name>.new` beside the
-/// installed ones.
-fn extract_binaries(
-    archive: &Path,
-    dir: &Path,
-    wanted: &[&str],
-) -> Result<Vec<(String, PathBuf)>> {
+/// Pull the wanted binaries out of the archive, as `<disk name>.new` beside
+/// the installed ones. Returns `(disk name, staged path)`.
+fn extract_binaries(archive: &Path, target: &InstallTarget) -> Result<Vec<(String, PathBuf)>> {
+    let dir = &target.dir;
     let lower = archive.to_string_lossy().to_ascii_lowercase();
     let mut out = Vec::new();
 
@@ -469,17 +561,20 @@ fn extract_binaries(
             .next()
             .unwrap_or(entry_name)
             .to_string();
-        if !wanted.contains(&base.as_str()) || out.iter().any(|(n, _)| *n == base) {
+        let Some(disk) = target.disk_name(&base).map(str::to_string) else {
+            return Ok(());
+        };
+        if out.iter().any(|(n, _)| *n == disk) {
             return Ok(());
         }
 
-        let staged = dir.join(format!("{base}.new"));
+        let staged = dir.join(format!("{disk}.new"));
         let mut file = std::fs::File::create(&staged)
             .ctx(format!("writing {}", staged.display()))?;
         std::io::copy(read, &mut file).ctx(format!("writing {}", staged.display()))?;
         drop(file);
         make_executable(&staged);
-        out.push((base, staged));
+        out.push((disk, staged));
         Ok(())
     };
 
@@ -664,5 +759,68 @@ def456 *modifile-v1.0-x86_64-windows.zip
                 .unwrap_or(crafted);
             assert!(!base.contains('/') && !base.contains('\\') && base != "..");
         }
+    }
+
+    #[test]
+    fn appimage_is_believed_only_from_inside_its_mount() {
+        let appimage = PathBuf::from("/home/u/Downloads/modifile-2.1-x86_64-linux.AppImage");
+        let appdir = PathBuf::from("/tmp/.mount_modifiXYZ");
+        assert_eq!(
+            appimage_from(Path::new("/tmp/.mount_modifiXYZ/usr/bin/modifile-app"), appimage.clone(), appdir.clone()),
+            Some(appimage.clone())
+        );
+        // A terminal opened from the app inherits both variables; the CLI it
+        // runs is not inside the mount and must not think it is the AppImage.
+        assert_eq!(appimage_from(Path::new("/home/u/.local/bin/modifile"), appimage.clone(), appdir), None);
+        assert_eq!(appimage_from(Path::new("/anything"), appimage, PathBuf::new()), None);
+    }
+
+    #[test]
+    fn an_appimage_update_replaces_the_appimage_under_its_own_name() {
+        let dir = std::env::temp_dir().join(format!("modifile-target-{}", crate::paths::now_millis()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let appimage = dir.join("modifile-2.1-x86_64-linux.AppImage");
+        std::fs::write(&appimage, b"old").unwrap();
+
+        let mount_exe = Path::new("/tmp/.mount_x/usr/bin/modifile-app");
+        let t = target_for(mount_exe, Some(appimage.clone())).unwrap();
+        assert_eq!(t.dir, dir);
+        assert_eq!(t.files, vec![("modifile-gui".to_string(), "modifile-2.1-x86_64-linux.AppImage".to_string())]);
+
+        // With the CLI beside it, the CLI is kept current too.
+        std::fs::write(dir.join("modifile"), b"cli").unwrap();
+        let t = target_for(mount_exe, Some(appimage)).unwrap();
+        assert!(t.files.contains(&("modifile".to_string(), "modifile".to_string())));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_unpacked_install_replaces_both_binaries_where_it_is() {
+        let t = target_for(Path::new("/opt/modifile/modifile"), None).unwrap();
+        assert_eq!(t.dir, Path::new("/opt/modifile"));
+        assert_eq!(t.files.len(), binary_names().len());
+    }
+
+    #[test]
+    fn cleanup_removes_only_this_installs_parked_binaries() {
+        let dir = std::env::temp_dir().join(format!("modifile-cleanup-{}", crate::paths::now_millis()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [
+            "modifile-2.1-x86_64-linux.old-1",  // the parked AppImage
+            "modifile-2.1-x86_64-linux.AppImage",
+            "modifile-gui.old-2",               // not this install's file
+            "notes.old-3",
+        ] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let t = InstallTarget {
+            dir: dir.clone(),
+            files: vec![("modifile-gui".into(), "modifile-2.1-x86_64-linux.AppImage".into())],
+        };
+        assert_eq!(cleanup(&t), 1);
+        assert!(dir.join("modifile-2.1-x86_64-linux.AppImage").exists());
+        assert!(dir.join("modifile-gui.old-2").exists());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
