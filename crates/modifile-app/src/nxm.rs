@@ -96,12 +96,9 @@ pub enum Handler {
 }
 
 /// The program to register: the name the program will still have after an
-/// update (see `rescue::relaunch_target`), or the AppImage itself on Linux,
-/// since the path inside it changes on every start.
+/// update (see `rescue::relaunch_target`), which on Linux is the AppImage
+/// itself, since the path inside its mount changes on every start.
 fn program() -> Option<PathBuf> {
-    if let Some(image) = std::env::var_os("APPIMAGE").filter(|p| !p.is_empty()) {
-        return Some(PathBuf::from(image));
-    }
     crate::rescue::relaunch_target().ok()
 }
 
