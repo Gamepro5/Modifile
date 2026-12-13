@@ -1333,3 +1333,9 @@ packs/                 bundled game packs
 directly: flavor selection, client/server routing, zip-slip rejection,
 modpack override routing, and the refusal to let a pack name an executable
 outside the game folder.
+
+## License
+
+Modifile is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE):
+free to use, change and share for any noncommercial purpose. Commercial use
+needs separate permission from the author.
