@@ -14,9 +14,9 @@ running in the background.
 Modifile replaces all of them with one small app:
 
 - **Every game in one place.** Minecraft, World of Warcraft, Valheim, R.E.P.O.,
-  Team Fortress 2, and any other game someone writes a short pack file for,
-  with mods from Modrinth, CurseForge, Thunderstore, GameBanana, GitHub and
-  more.
+  Team Fortress 2, Cyberpunk 2077, Guilty Gear -Strive-, and any other game
+  someone writes a short pack file for, with mods from Modrinth, CurseForge,
+  Thunderstore, Nexus Mods, GameBanana, GitHub and more.
 - **Light on your disk.** Each download is stored once and shared by every
   profile that uses it. Ten profiles of one modpack take the space of one,
   switching profiles copies nothing, and a profile itself is a small text file.
@@ -460,8 +460,9 @@ it has to start with a digit or a `v`.
 Bundled packs: **World of Warcraft** (retail, Classic Era, progression Classic,
 Forever),
 **Valheim** (client + dedicated server), **Minecraft** (client + dedicated
-server), **R.E.P.O.**, **Team Fortress 2**, **The Sims 4**. Adding a game means
-writing a TOML file, not recompiling.
+server), **R.E.P.O.**, **Team Fortress 2**, **The Sims 4**, **Cyberpunk 2077**,
+**Guilty Gear -Strive-**. Adding a game means writing a TOML file, not
+recompiling.
 
 ### The Sims 4
 
@@ -961,6 +962,7 @@ quietly re-uploaded under the same tag is detected.
 | **Thunderstore** | no | where BepInEx games' mods are: Valheim, R.E.P.O. |
 | **GameBanana** | no | Source games (TF2, Half-Life 2, Garry's Mod) and many others; see below |
 | **CurseForge** | **yours** | see below |
+| **Nexus Mods** | **yours**, to download | Cyberpunk 2077 and many others. Search and collections need no key; a free account downloads through the website's "Mod Manager Download" button, which Modifile can open (Settings → Sources) |
 
 Paste a URL from any of them, or use a short id:
 
