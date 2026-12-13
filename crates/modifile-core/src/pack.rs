@@ -66,6 +66,32 @@ pub struct Pack {
     /// demote every addon that ships an icon.
     #[serde(default = "default_executable")]
     pub executable_extensions: Vec<String>,
+    /// Files the game insists on beside each installed mod file, filled in
+    /// from the game's own when a mod does not ship one. See [`Companion`].
+    #[serde(default)]
+    pub companions: Vec<Companion>,
+}
+
+/// "Every installed file like this needs a sibling like that."
+///
+/// Guilty Gear -Strive- mounts a `.pak` only when a `.sig` of the same name
+/// sits beside it, and many mods ship the `.pak` alone because the usual
+/// installer copies the game's own `.sig` for them. So does this: for each
+/// installed file matching `for` that has no sibling with the extension
+/// `add`, the first file in the game folder matching `from` is linked in as
+/// that sibling. Paths only, inside the game folder, like everything else in
+/// a pack; it names nothing to run.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Companion {
+    /// Glob against the installed file's path from the game root,
+    /// case-insensitive: `RED/Content/Paks/~mods/**/*.pak`.
+    #[serde(rename = "for")]
+    pub pattern: String,
+    /// The sibling's extension, without the dot: `sig`.
+    pub add: String,
+    /// The game's own file to use, from the game root. The file name may be a
+    /// glob (`RED/Content/Paks/*.sig`); the first match by name is used.
+    pub from: String,
 }
 
 fn default_readable() -> Vec<String> {
@@ -462,6 +488,12 @@ pub struct SearchRules {
     /// gamebanana.com/games/297 is Team Fortress 2. GameBanana needs no key.
     #[serde(default)]
     pub gamebanana_game_id: Option<u32>,
+    /// Nexus Mods' name for this game, from its page address:
+    /// nexusmods.com/cyberpunk2077 is `cyberpunk2077`. Searching needs no
+    /// key; downloading needs the user's own, and is also how a Nexus
+    /// collection is matched to its game.
+    #[serde(default)]
+    pub nexus_game: Option<String>,
 }
 
 impl SearchRules {
@@ -472,6 +504,7 @@ impl SearchRules {
             && self.curseforge_game_id.is_none()
             && self.thunderstore_community.is_none()
             && self.gamebanana_game_id.is_none()
+            && self.nexus_game.is_none()
     }
 }
 
@@ -655,6 +688,8 @@ pub struct CompiledPack {
     unpack: Vec<GlobMatcher>,
     /// `[instance] game_files`, compiled once.
     game_files: Vec<GlobMatcher>,
+    /// `[[companions]] for`, compiled once, lowercase.
+    companions: Vec<GlobMatcher>,
 }
 
 #[derive(Debug, Clone)]
@@ -742,13 +777,43 @@ impl CompiledPack {
             })
             .unwrap_or_default();
 
+        for c in &pack.companions {
+            let outside = |p: &str| {
+                p.is_empty() || p.starts_with(['/', '\\']) || p.contains("..") || p.chars().nth(1) == Some(':')
+            };
+            let plain_ext = !c.add.is_empty() && c.add.chars().all(|ch| ch.is_ascii_alphanumeric());
+            if outside(&c.from) || !plain_ext {
+                return Err(Error::pack(
+                    &pack.game.id,
+                    "a [[companions]] entry must name a plain extension in `add` and a path inside \
+                     the game folder in `from`",
+                ));
+            }
+        }
+        let companions = pack
+            .companions
+            .iter()
+            .map(|c| compile(&c.pattern.to_ascii_lowercase()))
+            .collect::<Result<Vec<_>>>()?;
+
         Ok(Self {
             reject,
             unpack,
             install,
             game_files,
+            companions,
             pack,
         })
+    }
+
+    /// The companion rule an installed file falls under, if any. `rel` is the
+    /// file's path from the game root.
+    pub fn companion_for(&self, rel: &Path) -> Option<&Companion> {
+        let key = rel.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+        self.companions
+            .iter()
+            .position(|m| m.is_match(&key))
+            .map(|i| &self.pack.companions[i])
     }
 
     /// Can this game read its mods from a directory that is not its own?

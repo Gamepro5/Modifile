@@ -11,7 +11,7 @@
 
   let { game, onclose, onmigrate }: { game: GameView; onclose: () => void; onmigrate: () => void } = $props();
 
-  type From = "Modrinth" | "CurseForge" | "Thunderstore" | "code" | "file";
+  type From = "Modrinth" | "CurseForge" | "Thunderstore" | "Nexus Mods" | "code" | "file";
   let from = $state<From | null>(null);
 
   let query = $state("");
@@ -30,11 +30,15 @@
     Modrinth: "Search Modrinth's modpacks, or paste a modrinth.com/modpack link.",
     CurseForge: "Search CurseForge's modpacks, or paste a project ID.",
     Thunderstore: "Search Thunderstore's modpacks, or paste a thunderstore.io link.",
+    "Nexus Mods":
+      "Search Nexus's collections, or paste a collection's link. Mods that come from outside Nexus, and the choices " +
+      "a collection makes inside an installer, do not come over. Downloading the mods needs your Nexus key.",
   };
   const linkHint: Record<string, string> = {
     Modrinth: "https://modrinth.com/modpack/…",
     CurseForge: "CurseForge project ID, e.g. 925200",
     Thunderstore: "https://thunderstore.io/c/…/p/author/pack/",
+    "Nexus Mods": "https://www.nexusmods.com/games/…/collections/…",
   };
 
   function pick(f: From) {
@@ -121,7 +125,7 @@
         <button class="choice" onclick={() => pick(store as From)}>
           <Icon name="package" size={24} />
           <b>{store}</b>
-          <span class="small muted">A modpack published on {store}.</span>
+          <span class="small muted">{store === "Nexus Mods" ? "A collection published on Nexus Mods." : `A modpack published on ${store}.`}</span>
         </button>
       {/each}
       {#if thunderstore}
@@ -180,7 +184,7 @@
   {:else}
     <p class="small muted">{blurb[from]}</p>
     <div class="row">
-      <input class="grow" bind:value={query} placeholder="Search {from} modpacks…" onkeydown={(e) => e.key === "Enter" && find()} />
+      <input class="grow" bind:value={query} placeholder="Search {from} {from === 'Nexus Mods' ? 'collections' : 'modpacks'}…" onkeydown={(e) => e.key === "Enter" && find()} />
       <button onclick={find} disabled={isBusy("pack-search")}><Icon name="search" />Search</button>
     </div>
     <div class="row">

@@ -4,7 +4,7 @@
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import {
     ui, go, refreshGames, openLink, openMfpack, openMfpackAsNew, updateFromMfpack, toast, dismissToast,
-    startupAppUpdate, installAppUpdate, isBusy, contextMenu, copyText, startupTutorial, gameMenu,
+    startupAppUpdate, installAppUpdate, isBusy, contextMenu, copyText, startupTutorial, gameMenu, takeNexusLinks,
   } from "./lib/state.svelte";
   import Modal from "./lib/Modal.svelte";
   import Tutorial from "./lib/Tutorial.svelte";
@@ -34,6 +34,9 @@
     // work; CI's smoke test waits for exactly that (no-op outside CI).
     refreshGames().then(() => {
       if (ui.games.length) api.smokeDone().catch(() => {});
+      // A Nexus link Modifile was started with: acted on once the games are
+      // known, since it names one of them.
+      takeNexusLinks();
     });
     startupAppUpdate();
     startupTutorial();

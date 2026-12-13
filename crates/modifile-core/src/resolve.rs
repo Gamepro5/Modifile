@@ -546,6 +546,19 @@ impl Engine {
             }
         }
 
+        // Nexus numbers its mods, so the names come from one bulk lookup.
+        let nexus: Vec<ModId> = profile
+            .mods
+            .iter()
+            .map(|m| m.id.clone())
+            .filter(|id| id.kind == SourceKind::Nexus)
+            .collect();
+        if !nexus.is_empty() {
+            for (id, summary) in self.nexus.summaries(&nexus).await {
+                out.insert(id.to_string(), summary);
+            }
+        }
+
         // Thunderstore and the git forges name things readably already; a
         // title made from the id is as good as a request would get.
         for entry in &profile.mods {

@@ -160,6 +160,17 @@ impl Paths {
         self.home.join("curseforge-key")
     }
 
+    /// The user's own Nexus Mods API key, kept apart for the same reason.
+    pub fn nexus_key_file(&self) -> PathBuf {
+        self.home.join("nexus-key")
+    }
+
+    /// Download permissions from Nexus "Mod Manager Download" links, kept
+    /// until they expire so a download that failed can be tried again.
+    pub fn nexus_links_file(&self) -> PathBuf {
+        self.home.join("nexus-links.json")
+    }
+
     /// The user's own per-game launch commands.
     ///
     /// Deliberately not in a pack: a pack is data from a stranger and must not

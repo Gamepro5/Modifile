@@ -1,15 +1,24 @@
 <script lang="ts">
-  import { api, GITHUB_TOKEN_URL, CURSEFORGE_KEY_URL, type Settings } from "./api";
-  import { run, toast, openFolder, openLink, ui, checkAppUpdate, installAppUpdate, isBusy, resetHints } from "./state.svelte";
+  import { api, GITHUB_TOKEN_URL, CURSEFORGE_KEY_URL, NEXUS_KEY_URL, type Settings } from "./api";
+  import { run, toast, openFolder, openLink, ui, checkAppUpdate, installAppUpdate, isBusy, resetHints, nexusAutoClick, setNexusAutoClick } from "./state.svelte";
   import Icon from "./Icon.svelte";
   import { zoom, setZoom, DEFAULT_ZOOM } from "./zoom.svelte";
 
   let s = $state<Settings | null>(null);
   let token = $state("");
   let cfKey = $state("");
+  let nexusKey = $state("");
+  let nexusAccount = $state<{ name: string; premium: boolean } | null>(null);
+  let autoClick = $state(nexusAutoClick());
 
   async function load() {
     s = await api.settings();
+    nexusAccount = null;
+    // Says whether the key works and whether the website is needed for
+    // downloads; a refused key shows its own error.
+    if (s.nexus_key) {
+      api.nexusAccount().then((a) => (nexusAccount = a)).catch((e) => toast("warn", String(e)));
+    }
   }
   // Again whenever the walkthrough closes: keys can be saved from inside it.
   $effect(() => {
@@ -101,6 +110,51 @@
               API deliberately withholds these links, so if they object, the key is what they could revoke.</span></span>
         </label>
       </div>
+      <div class="field">
+        <div class="row">
+          <b class="grow">Nexus Mods API key</b>
+          {#if s.nexus_key}
+            {#if nexusAccount}<span class="small muted">{nexusAccount.name} · {nexusAccount.premium ? "Premium" : "free account"}</span>{/if}
+            <span class="chip good">set</span>
+          {/if}
+        </div>
+        <p class="small muted">Searching Nexus and reading collections needs nothing. Downloading needs your own key, from
+          your Nexus account. With a free account, Nexus also wants each download started from its website, with the
+          <b>Mod Manager Download</b> button; Premium accounts download directly.</p>
+        <details class="howto" open={!s.nexus_key}>
+          <summary>How to get one</summary>
+          <ol class="small">
+            <li>Open your Nexus account's API page and sign in.</li>
+            <li>At the bottom, under <b>Personal API Key</b>, press <b>Request an API Key</b> if there isn't one yet,
+              then copy it and paste it below.</li>
+            <li>Keep it to yourself: it acts as your account.</li>
+          </ol>
+          <button class="small" onclick={() => openLink(NEXUS_KEY_URL)}><Icon name="external" size={16} />Open Nexus's API page</button>
+        </details>
+        <div class="row">
+          <input class="grow" type="password" bind:value={nexusKey} placeholder={s.nexus_key ? "•••••••• (saved)" : "your key"} />
+          <button onclick={() => set("nexus_key", nexusKey, "Key saved.")} disabled={!nexusKey}>Save</button>
+          {#if s.nexus_key}<button class="ghost" onclick={() => set("nexus_key", "", "Key removed.")}>Remove</button>{/if}
+        </div>
+        <label class="check small">
+          <input type="checkbox" checked={s.nexus_links === "modifile"}
+            onchange={(e) => set("nexus_links", String((e.target as HTMLInputElement).checked), "Saved.")} />
+          <span>Open Nexus's <b>Mod Manager Download</b> links in Modifile
+            <span class="muted">{#if s.nexus_links === "other"}Another program (Vortex or Mod Organizer, say) opens them
+              now; ticking this takes them over. {/if}The file you pick on the website goes into the profile you have open,
+              or downloads if it is already there. A collection's link imports it.</span></span>
+        </label>
+        <label class="check small">
+          <input type="checkbox" checked={autoClick} onchange={(e) => { autoClick = (e.target as HTMLInputElement).checked; setNexusAutoClick(autoClick); }} />
+          <span>Get Nexus files in the background
+            <span class="muted">With a free account, <b>Get from Nexus</b> on a profile goes through the files it is missing on
+              Nexus's website. Ticked, it does that out of sight, pressing <b>Slow download</b> on each page by itself, and
+              shows its window only when you are needed: to log in the first time, or when a page has no button to press.
+              Nexus's own countdown still runs. Unticked, the window is on screen and you press the button on each file.
+              Nexus's terms (section 11) forbid bots that access its site, which this could count as, so it is your
+              account's call.</span></span>
+        </label>
+      </div>
     </section>
 
     <section class="card">
@@ -108,7 +162,8 @@
       <label class="check">
         <input type="checkbox" checked={s.allow_no_source} onchange={(e) => set("allow_no_source", String((e.target as HTMLInputElement).checked), "Saved.")} />
         <span>Allow mods that publish no source code
-          <span class="small muted">That's most Thunderstore and CurseForge mods. Nobody can audit these.</span></span>
+          <span class="small muted">That's most Thunderstore, CurseForge and Nexus mods, and the script frameworks
+            most Cyberpunk mods need. Nobody can audit these.</span></span>
       </label>
     </section>
 

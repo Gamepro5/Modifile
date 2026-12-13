@@ -1,0 +1,154 @@
+schema = 1
+
+# Lua (Cyber Engine Tweaks), redscript, TweakXL tweaks and ArchiveXL's .xl
+# files are all text you can read.
+readable_extensions = [
+  "lua", "reds", "tweak", "yaml", "yml", "xl", "json", "toml", "ini", "txt", "md", "xml", "csv",
+]
+# RED4ext plugins and Cyber Engine Tweaks are DLLs that run inside the game.
+executable_extensions = [
+  "dll", "asi", "exe", "so", "dylib", "jar", "class", "pyc", "pyd", "wasm", "msi", "scr", "com",
+  "o", "a", "lib", "node", "bin", "elf",
+]
+
+[game]
+id = "cyberpunk2077"
+name = "Cyberpunk 2077"
+description = '''
+Mods come from Nexus Mods, which needs your own Nexus API key to download (Settings, then Sources). Free accounts download by pressing "Mod Manager Download" on each mod's page; Premium accounts download directly.
+Most mods need a framework first: Cyber Engine Tweaks, RED4ext, redscript, ArchiveXL, TweakXL or Codeware. Adding a mod adds the ones it lists as requirements. Those frameworks are compiled DLLs, so they install only once "install mods that publish no source" is on in Settings.
+Frameworks hook the game's executable and break with every game patch until their authors update them. After a patch, update them first.
+REDmods (folders in mods/) load only when mods are enabled in the game's own launcher or settings.
+Mods that use a FOMOD installer (a choice of options) are installed with every option; remove the ones you did not want from the game folder by hand, or pick a file without options.'''
+maintainers = ["bundled"]
+
+# Cyberpunk reads archives and scripts when it starts, and holds .archive
+# files and plugins open while it runs.
+[running]
+allow_changes = false
+note = "Close Cyberpunk 2077 first: it loads mods only when it starts."
+
+[search]
+nexus_game = "cyberpunk2077"
+
+[paths]
+root = "."
+archive = "archive/pc/mod"
+bin = "bin/x64"
+scripts = "r6/scripts"
+tweaks = "r6/tweaks"
+r6 = "r6"
+red4ext = "red4ext"
+engine = "engine"
+redmod = "mods"
+
+[assets]
+prefer = ["*.zip", "*.7z", "*.rar"]
+accept = ["*.archive", "*.reds"]
+reject = ["*.exe", "*.msi", "*.bat", "*.cmd", "*.scr"]
+unpack = ["*.zip", "*.7z", "*.rar"]
+
+# Most Nexus archives mirror the game folder (archive/pc/mod/…, bin/x64/…,
+# r6/scripts/…), sometimes inside a folder of their own. Each rule finds its
+# folder wherever it sits in the archive (`strip` cuts up to it), so both
+# shapes land in the same place. The first rule that matches a file wins, and
+# paths are matched lowercased.
+
+# A FOMOD installer's own description of its options, not a game file.
+[[install]]
+match = "**/fomod/**"
+into = "root"
+skip = true
+
+[[install]]
+match = "**/archive/pc/mod/**"
+into = "archive"
+strip = "archive/pc/mod/"
+
+# The folder archives used before patch 1.3. The game still reads mod/, and
+# the modding wiki says to use that instead.
+[[install]]
+match = "**/archive/pc/patch/**"
+into = "archive"
+strip = "archive/pc/patch/"
+
+# Cyber Engine Tweaks and its Lua mods, and other plugins.
+[[install]]
+match = "**/bin/x64/**"
+into = "bin"
+strip = "bin/x64/"
+
+[[install]]
+match = "**/r6/scripts/**"
+into = "scripts"
+strip = "r6/scripts/"
+
+[[install]]
+match = "**/r6/tweaks/**"
+into = "tweaks"
+strip = "r6/tweaks/"
+
+[[install]]
+match = "**/r6/**"
+into = "r6"
+strip = "r6/"
+
+[[install]]
+match = "**/red4ext/**"
+into = "red4ext"
+strip = "red4ext/"
+
+[[install]]
+match = "**/engine/**"
+into = "engine"
+strip = "engine/"
+
+# REDmod: one folder per mod, each with an info.json, under mods/.
+[[install]]
+match = "**/mods/**"
+into = "redmod"
+strip = "mods/"
+
+# Loose files with no folders around them. Archives go where the game reads
+# them; scripts and tweaks into a folder named after the download, since both
+# loaders read their folders recursively.
+[[install]]
+match = "**/*.{archive,xl}"
+into = "archive"
+flatten = true
+
+[[install]]
+match = "**/*.reds"
+into = "scripts"
+flatten = true
+wrap = true
+
+[[install]]
+match = "**/*.{tweak,yaml,yml}"
+into = "tweaks"
+flatten = true
+wrap = true
+
+# Anything else (readmes, preview pictures) is for reading and matches no
+# rule, so it is not installed.
+
+[[targets]]
+id = "client"
+name = "Cyberpunk 2077"
+kind = "client"
+markers = ["bin/x64/Cyberpunk2077.exe"]
+processes = ["Cyberpunk2077.exe"]
+candidates = [
+  "${ProgramFiles(x86)}/Steam/steamapps/common/Cyberpunk 2077",
+  "${ProgramFiles}/Steam/steamapps/common/Cyberpunk 2077",
+  "${ProgramFiles(x86)}/GOG Galaxy/Games/Cyberpunk 2077",
+  "${ProgramFiles}/GOG Galaxy/Games/Cyberpunk 2077",
+  "${ProgramFiles}/Epic Games/Cyberpunk 2077",
+  "C:/Games/Cyberpunk 2077",
+  "${HOME}/.steam/steam/steamapps/common/Cyberpunk 2077",
+  "${HOME}/.local/share/Steam/steamapps/common/Cyberpunk 2077",
+]
+
+[targets.steam]
+app_id = 1091500
+dir = "Cyberpunk 2077"

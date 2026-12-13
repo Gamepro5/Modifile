@@ -314,6 +314,9 @@
           <p>Without one, a big pack can hit GitHub's limit of 60 checks an hour.</p>
         </details>
       </div>
+      <p class="small muted">Getting mods from Nexus Mods? Downloads need your own Nexus key too. It is in
+        <button class="link" onclick={toSettings}>Settings</button> → Sources, with the option to open Nexus's
+        <b>Mod Manager Download</b> links in Modifile.</p>
     {:else}
       <div class="hero"><Icon name="check" size={34} /><h2>You're set</h2></div>
       <ul class="small">

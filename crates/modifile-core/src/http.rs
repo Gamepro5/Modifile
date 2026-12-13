@@ -357,6 +357,22 @@ impl Http {
         Ok(Some(text))
     }
 
+    /// One uncached GET, answering the status and body whatever they are.
+    ///
+    /// For Nexus Mods: its download links expire within hours, so caching one
+    /// would hand out a dead link later, and its refusals explain themselves
+    /// in the body, which is worth showing rather than a bare status.
+    pub async fn get_raw_with(&self, url: &str, headers: &[(&str, &str)]) -> Result<(u16, String)> {
+        let mut req = self.request(url);
+        for (name, value) in headers {
+            req = req.header(*name, *value);
+        }
+        let resp = self.send_with_backoff(req, url).await?;
+        let status = resp.status().as_u16();
+        let body = resp.text().await?;
+        Ok((status, body))
+    }
+
     /// Stream a download to disk, hashing as it goes so we never hold a 200 MB
     /// modpack in memory and never hash the file a second time.
     pub async fn download_to(&self, url: &str, dest: &std::path::Path) -> Result<(u64, String)> {

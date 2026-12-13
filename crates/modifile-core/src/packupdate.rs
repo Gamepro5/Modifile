@@ -131,6 +131,14 @@ impl Engine {
                     .map(|r| r.tag)
                     .filter(|tag| tag != &origin.version))
             }
+            "nexus-collection" => {
+                let Some((domain, slug)) = rest.split_once('/') else {
+                    return Ok(None);
+                };
+                let newest = self.nexus.collection(domain, slug, None).await?;
+                let have = origin.version_id.as_deref().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+                Ok((newest.revision > have).then(|| format!("revision {}", newest.revision)))
+            }
             _ => Ok(None),
         }
     }

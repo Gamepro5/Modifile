@@ -69,7 +69,7 @@ fn site_rank(kind: SourceKind) -> u8 {
         SourceKind::Modrinth => 0,
         SourceKind::Thunderstore | SourceKind::GameBanana => 1,
         SourceKind::GitHub | SourceKind::GitLab | SourceKind::Gitea => 2,
-        SourceKind::CurseForge => 3,
+        SourceKind::CurseForge | SourceKind::Nexus => 3,
         SourceKind::Local => 4,
     }
 }

@@ -84,6 +84,65 @@ pub enum ModpackSource {
     /// An r2modman / Thunderstore Mod Manager profile code: a key Thunderstore
     /// keeps a shared profile under. Says nothing about the game.
     ProfileCode(String),
+    /// A Nexus Mods collection, at a revision or the newest published one.
+    NexusCollection {
+        domain: String,
+        slug: String,
+        revision: Option<u32>,
+    },
+}
+
+/// A Nexus collection, however it was written down: its page
+/// (`nexusmods.com/games/<domain>/collections/<slug>[/revisions/<n>]`, or the
+/// older `next.nexusmods.com/<domain>/collections/<slug>`), the `nxm://` link
+/// its Download button opens, a search result's id
+/// (`nexus:<domain>/collection/<slug>`), or the `nexus-collection:` form a
+/// profile records as its origin.
+fn nexus_collection(input: &str) -> Option<ModpackSource> {
+    let make = |domain: &str, slug: &str, revision: Option<u32>| {
+        let slug = slug.split(['?', '#']).next().unwrap_or(slug);
+        (!domain.is_empty() && !slug.is_empty()).then(|| ModpackSource::NexusCollection {
+            domain: domain.to_ascii_lowercase(),
+            slug: slug.to_string(),
+            revision,
+        })
+    };
+    if let Some(crate::source::nexus::Link::Collection { domain, slug, revision }) =
+        crate::source::nexus::Link::parse(input)
+    {
+        return make(&domain, &slug, revision);
+    }
+    for prefix in ["nexus-collection:", "nexus:"] {
+        if let Some(rest) = input.strip_prefix(prefix) {
+            let parts: Vec<&str> = rest.split('/').filter(|p| !p.is_empty()).collect();
+            return match (prefix, parts.as_slice()) {
+                ("nexus:", [domain, "collection", slug, ..]) => make(domain, slug, None),
+                ("nexus-collection:", [domain, slug, rest @ ..]) => {
+                    make(domain, slug, rest.first().and_then(|r| r.parse().ok()))
+                }
+                _ => None,
+            };
+        }
+    }
+    let bare = input
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_start_matches("www.");
+    let rest = bare
+        .strip_prefix("nexusmods.com/")
+        .or_else(|| bare.strip_prefix("next.nexusmods.com/"))?;
+    let parts: Vec<&str> = rest.split(['/', '?', '#']).filter(|p| !p.is_empty()).collect();
+    let (domain, slug, rest) = match parts.as_slice() {
+        ["games", domain, "collections", slug, rest @ ..] | [domain, "collections", slug, rest @ ..] => {
+            (*domain, *slug, rest)
+        }
+        _ => return None,
+    };
+    let revision = match rest {
+        ["revisions", n, ..] => n.parse().ok(),
+        _ => None,
+    };
+    make(domain, slug, revision)
 }
 
 impl ModpackSource {
@@ -99,6 +158,10 @@ impl ModpackSource {
         // What r2modman's "export as code" shows: a bare key, no link.
         if let Some(code) = crate::profilecode::code_in(trimmed) {
             return ModpackSource::ProfileCode(code);
+        }
+
+        if let Some(collection) = nexus_collection(trimmed) {
+            return collection;
         }
 
         // The ids search prints, so that what it tells you to run actually
@@ -298,6 +361,15 @@ fn silent() -> Reporter {
     Arc::new(|_| {})
 }
 
+/// A key the user saved in a file of its own, trimmed; `None` when absent or
+/// blank.
+fn read_key(path: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+}
+
 pub struct Engine {
     pub paths: Paths,
     pub store: Store,
@@ -310,6 +382,8 @@ pub struct Engine {
     pub forge: crate::source::forge::Forge,
     /// Present only when the user has supplied their own CurseForge key.
     pub curseforge: Option<crate::source::curseforge::CurseForge>,
+    /// Always present: Nexus reads without a key. Downloads need one.
+    pub nexus: crate::source::nexus::Nexus,
     pub packs: Vec<CompiledPack>,
     pub pack_errors: Vec<(PathBuf, Error)>,
     pub policy: TrustPolicy,
@@ -416,6 +490,11 @@ impl Engine {
             thunderstore: crate::source::thunderstore::Thunderstore::new(plain.clone()),
             gamebanana: crate::source::gamebanana::GameBanana::new(plain.clone()),
             forge: crate::source::forge::Forge::new(plain.clone()),
+            nexus: crate::source::nexus::Nexus::new(
+                plain.clone(),
+                read_key(&paths.nexus_key_file()).or_else(|| std::env::var("NEXUS_API_KEY").ok()),
+                paths.nexus_links_file(),
+            ),
             curseforge: curseforge_key
                 .map(|key| crate::source::curseforge::CurseForge::new(plain, key, cf_direct)),
             github: GitHub::new(http),
@@ -504,6 +583,51 @@ impl Engine {
 
     pub fn has_curseforge_key(&self) -> bool {
         self.curseforge.is_some()
+    }
+
+    /// Save (or with an empty key, forget) the user's Nexus Mods API key.
+    pub fn set_nexus_key(&mut self, key: &str) -> Result<()> {
+        let key = key.trim();
+        let path = self.paths.nexus_key_file();
+        if key.is_empty() {
+            std::fs::remove_file(&path).ok();
+        } else {
+            crate::paths::write_atomic(&path, key.as_bytes())?;
+        }
+        let http = Http::new(self.paths.http_cache(), None)?;
+        self.nexus = crate::source::nexus::Nexus::new(
+            http,
+            Some(key.to_string()).filter(|k| !k.is_empty()),
+            self.paths.nexus_links_file(),
+        );
+        Ok(())
+    }
+
+    pub fn has_nexus_key(&self) -> bool {
+        self.nexus.has_key()
+    }
+
+    /// Take an `nxm://` link Nexus's website opened. A file link's permission
+    /// is remembered so the download can go ahead; what the link asked for is
+    /// returned for the caller to act on.
+    pub fn accept_nexus_link(&self, link: &str) -> Result<crate::source::nexus::Link> {
+        let parsed = crate::source::nexus::Link::parse(link)
+            .ok_or_else(|| Error::other(format!("`{link}` is not a Nexus Mods link Modifile understands")))?;
+        if let crate::source::nexus::Link::File { domain, mod_id, file_id, grant: Some(grant) } = &parsed {
+            self.nexus.remember(domain, *mod_id, *file_id, grant.clone());
+        }
+        Ok(parsed)
+    }
+
+    /// The game pack whose Nexus domain this is.
+    pub fn pack_for_nexus(&self, domain: &str) -> Option<&CompiledPack> {
+        self.packs.iter().find(|p| {
+            p.pack
+                .search
+                .nexus_game
+                .as_deref()
+                .is_some_and(|d| d.eq_ignore_ascii_case(domain))
+        })
     }
 
     /// Whether blocked CurseForge files are fetched from the CDN. On by
@@ -957,6 +1081,13 @@ impl Engine {
             }
             // One request: the mod's page lists every file it has.
             crate::source::SourceKind::GameBanana => self.gamebanana.releases(id).await,
+            // One request: the mod, its requirements and every file. A
+            // collection names one exact file, which may be an old one.
+            crate::source::SourceKind::Nexus => {
+                self.nexus
+                    .releases(id, file.and_then(|f| f.parse::<u64>().ok()))
+                    .await
+            }
             crate::source::SourceKind::CurseForge => {
                 let Some(cf) = &self.curseforge else {
                     return Err(Error::other(format!(
@@ -1235,10 +1366,18 @@ impl Engine {
             res.id.repo,
             crate::paths::now_millis()
         ));
+        // A Nexus file has no lasting address: a link is asked for now, and
+        // expires within hours.
+        let url = match crate::source::nexus::parse_placeholder(&res.asset.download_url) {
+            Some((domain, mod_number, file_id)) => {
+                self.nexus.download_url(&domain, mod_number, file_id).await?
+            }
+            None => res.asset.download_url.clone(),
+        };
         let (size, sha256) = self
             .github
             .http()
-            .download_to(&res.asset.download_url, &tmp)
+            .download_to(&url, &tmp)
             .await?;
 
         // Whatever digest the source published, the bytes must match it.
@@ -3084,6 +3223,11 @@ impl Engine {
                     notes: Vec::new(),
                 })
             }
+            // Read straight from the API by `read_modpack`; there is no
+            // archive to stage.
+            ModpackSource::NexusCollection { slug, .. } => Err(Error::other(format!(
+                "the Nexus collection `{slug}` has no archive to fetch; import it by its link"
+            ))),
             ModpackSource::ProfileCode(code) => {
                 let document = self
                     .modrinth
@@ -3151,6 +3295,44 @@ impl Engine {
             stage: "Reading".to_string(),
             detail: "fetching the pack archive".to_string(),
         });
+        // A Nexus collection is read from the API rather than from an
+        // archive: its mod list is all Modifile needs, and the archive itself
+        // only downloads with a key.
+        if let ModpackSource::NexusCollection { domain, slug, revision } = source {
+            let collection = self.nexus.collection(domain, slug, *revision).await?;
+            let pack = self.pack_for_nexus(&collection.domain).ok_or_else(|| {
+                Error::other(format!(
+                    "this collection is for the Nexus Mods game `{}`, and no game pack of yours \
+                     claims it. Add `nexus_game = \"{}\"` to that game's [search] section.",
+                    collection.domain, collection.domain
+                ))
+            })?;
+            if let Some(wanted) = game.filter(|g| *g != pack.id()) {
+                return Err(Error::other(format!(
+                    "this collection is for {}, not `{wanted}`",
+                    pack.pack.game.name
+                )));
+            }
+            let mut notes = Vec::new();
+            if collection.listed > collection.mods.len() {
+                notes.push(format!(
+                    "{} of the collection's {} mods come from outside Nexus Mods and were left \
+                     out. Its page says where to get them.",
+                    collection.listed - collection.mods.len(),
+                    collection.listed
+                ));
+            }
+            let plan = crate::modpack::nexus_plan(&collection, pack.id());
+            let staged = StagedPack {
+                sha256: String::new(),
+                size: 0,
+                name: format!("{}.collection", collection.slug),
+                community: None,
+                notes,
+            };
+            return Ok((plan, staged, Vec::new()));
+        }
+
         // When the caller named a game, its Thunderstore community is the
         // fallback route for packages whose per-package endpoint misbehaves.
         let community = game
@@ -3375,10 +3557,21 @@ impl Engine {
             );
         }
 
+        // Nexus calls its modpacks collections. Listing them needs no key.
+        if let Some(domain) = &rules.nexus_game {
+            hits.extend(
+                self.nexus
+                    .search_collections(domain, query)
+                    .await
+                    .unwrap_or_default(),
+            );
+        }
+
         if hits.is_empty()
             && !rules.modrinth
             && rules.curseforge_modpack_class_id.is_none()
             && rules.thunderstore_community.is_none()
+            && rules.nexus_game.is_none()
         {
             return Err(Error::other(format!(
                 "the {} pack does not say where to look for modpacks. Add `modrinth = true`, \
@@ -3634,6 +3827,46 @@ impl Engine {
             }
         }
 
+        // --- Nexus entries (collections) ---------------------------------
+        // Each names one exact file, which resolves against the mod's file
+        // list when the profile is synced. Mods of another game (a collection
+        // can borrow from one) have no place in this profile.
+        let mut optional_off = 0usize;
+        for entry in &plan.entries {
+            let crate::modpack::PackEntry::Nexus { domain, mod_id, file_id, optional, label } = entry else {
+                continue;
+            };
+            let ours = pack
+                .pack
+                .search
+                .nexus_game
+                .as_deref()
+                .is_some_and(|d| d.eq_ignore_ascii_case(domain));
+            if !ours {
+                out.skipped.push((label.clone(), format!("it is a mod for another game (`{domain}` on Nexus Mods)")));
+                continue;
+            }
+            let id = crate::source::nexus::mod_id(domain, *mod_id);
+            if profile.find(&id).is_some() {
+                continue;
+            }
+            let mut mod_entry = crate::profile::ModEntry::new(id);
+            mod_entry.file = Some(file_id.to_string());
+            mod_entry.pin = Some(label.clone()).filter(|l| !l.is_empty());
+            if *optional {
+                mod_entry.enabled = false;
+                optional_off += 1;
+            }
+            profile.add(mod_entry);
+            out.mods += 1;
+        }
+        if optional_off > 0 {
+            out.notes.push(format!(
+                "{optional_off} mod(s) are optional in this collection and were added switched off. \
+                 Switch on the ones you want."
+            ));
+        }
+
         // --- direct-download entries (.mrpack) ---------------------------
         let downloads: Vec<&crate::modpack::PackEntry> = plan
             .entries
@@ -3821,6 +4054,10 @@ impl Engine {
             }
             ModpackSource::ThunderstorePackage { namespace, name, .. } => {
                 format!("thunderstore:{namespace}/{name}")
+            }
+            // Without a revision, so an update takes the newest one.
+            ModpackSource::NexusCollection { domain, slug, .. } => {
+                format!("nexus-collection:{domain}/{slug}")
             }
             // A file or a bare link says nothing about where newer versions
             // are published. It can still be updated from another file.
@@ -4407,6 +4644,10 @@ impl Engine {
         if let Some(game_id) = rules.gamebanana_game_id {
             hits.extend(self.gamebanana.search(game_id, query).await.unwrap_or_default());
         }
+        // Nexus Mods: searching needs no key, only downloading does.
+        if let Some(domain) = &rules.nexus_game {
+            hits.extend(self.nexus.search(domain, query).await.unwrap_or_default());
+        }
         // Thunderstore is where the mods actually are for BepInEx games, and
         // it needs no key.
         if let Some(community) = &rules.thunderstore_community {
@@ -4461,6 +4702,7 @@ impl Engine {
         match id.kind {
             crate::source::SourceKind::Modrinth => self.modrinth.details(id).await,
             crate::source::SourceKind::GameBanana => self.gamebanana.details(id).await,
+            crate::source::SourceKind::Nexus => self.nexus.details(id).await,
             crate::source::SourceKind::Thunderstore => {
                 self.thunderstore
                     .details(id, rules.thunderstore_community.as_deref())
@@ -4781,6 +5023,8 @@ fn origin_version_id(source: &ModpackSource, plan: &crate::modpack::PackPlan) ->
         ModpackSource::ThunderstorePackage { version, .. } => version
             .clone()
             .or_else(|| (!plan.version.is_empty()).then(|| plan.version.clone())),
+        // The revision number, which is what a newer revision is told apart by.
+        ModpackSource::NexusCollection { .. } => plan.revision.map(|r| r.to_string()),
         _ => None,
     }
 }

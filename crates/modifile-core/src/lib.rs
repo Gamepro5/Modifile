@@ -88,6 +88,11 @@ pub const BUNDLED_PACKS: &[(&str, &str)] = &[
     ("minecraft.toml", include_str!("../../../packs/minecraft.toml")),
     ("tf2.toml", include_str!("../../../packs/tf2.toml")),
     ("sims4.toml", include_str!("../../../packs/sims4.toml")),
+    (
+        "cyberpunk2077.toml",
+        include_str!("../../../packs/cyberpunk2077.toml"),
+    ),
+    ("ggst.toml", include_str!("../../../packs/ggst.toml")),
 ];
 
 #[derive(Debug, Default, Clone)]

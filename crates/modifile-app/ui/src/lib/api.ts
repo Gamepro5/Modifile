@@ -345,11 +345,26 @@ export interface Settings {
   version: string;
   update_checks: boolean;
   auto_update: boolean;
+  nexus_key: boolean;
+  /// Who opens Nexus's "Mod Manager Download" links now.
+  nexus_links: "modifile" | "other" | "none";
 }
 
 /// A classic GitHub token, named for you, with no scopes ticked.
 export const GITHUB_TOKEN_URL = "https://github.com/settings/tokens/new?description=Modifile&scopes=";
 export const CURSEFORGE_KEY_URL = "https://console.curseforge.com/?#/api-keys";
+/// Where a Nexus account's personal API key is, at the bottom of the page.
+export const NEXUS_KEY_URL = "https://www.nexusmods.com/users/myaccount?tab=api";
+
+/// What a Nexus `nxm://` link asks for.
+export interface NexusLink {
+  kind: "file" | "collection";
+  game: string;
+  game_name: string;
+  mod_id: string | null;
+  file_id: number | null;
+  source: string | null;
+}
 
 export interface AppUpdate { version: string; published_at: string; size: number; web_url: string }
 
@@ -486,6 +501,13 @@ export const api = {
   appUpdateInstall: () => call<string>("app_update_install"),
   relaunch: () => call<void>("relaunch"),
   smokeDone: () => call<void>("smoke_done"),
+  takeNexusLinks: () => call<string[]>("take_nexus_links"),
+  nexusLink: (link: string) => call<NexusLink>("nexus_link", { link }),
+  nexusAddFile: (game: string, name: string, mod_id: string, file_id: number) =>
+    call<AddOutcome>("nexus_add_file", { game, name, mod_id, file_id }),
+  nexusAccount: () => call<{ name: string; premium: boolean }>("nexus_account"),
+  nexusFetch: (game: string, name: string, pages: string[], auto: boolean) =>
+    call<void>("nexus_fetch", { game, name, pages, auto }),
   setProfileIcon: (game: string, name: string, path: string | null) =>
     call<void>("set_profile_icon", { game, name, path }),
 };
