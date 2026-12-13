@@ -1,5 +1,6 @@
 <script lang="ts">
   import { open, save } from "@tauri-apps/plugin-dialog";
+  import { untrack } from "svelte";
   import Thumb from "./Thumb.svelte";
   import { api, bytes, loaderName, type ForeignSite, type OldLoader, type ProfileView, type Summary, type SyncResult } from "./api";
   import { ui, go, gameById, refreshGames, run, toast, isBusy, clearProgress, hintSeen, markHintSeen, type ProfileTab } from "./state.svelte";
@@ -119,6 +120,14 @@
         api.packUpdateCheck(game, name).then((v) => (packUpdate = v)).catch(() => {});
       }
     });
+  });
+
+  // A Nexus link changed this profile from outside the page: take it once,
+  // then show and download what it added.
+  $effect(() => {
+    if (!ui.refresh[key]) return;
+    delete ui.refresh[key];
+    untrack(() => reload().then(autoDownload));
   });
 
   // Fetch whatever the profile asks for that is not downloaded yet. Called

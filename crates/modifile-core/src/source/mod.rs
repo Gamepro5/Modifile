@@ -10,6 +10,7 @@ pub mod forge;
 pub mod gamebanana;
 pub mod github;
 pub mod modrinth;
+pub mod nexus;
 pub mod thunderstore;
 
 use std::fmt;
@@ -36,6 +37,11 @@ pub enum SourceKind {
     /// GameBanana. Keyless; the home of mods for Source games (Team Fortress
     /// 2, Half-Life 2, Garry's Mod) and many others. Mods are numbered.
     GameBanana,
+    /// Nexus Mods. Reading is keyless; downloading needs the user's own key,
+    /// and a free account's downloads start on the website. A mod is
+    /// numbered per game, so the id carries the game's domain as its owner:
+    /// `nexus:cyberpunk2077/107`.
+    Nexus,
     /// A file the user supplied themselves. The escape hatch for mods no API
     /// will hand over — CurseForge projects whose authors disabled third-party
     /// downloads, private betas, your own local build.
@@ -52,6 +58,7 @@ impl SourceKind {
             SourceKind::CurseForge => "curseforge",
             SourceKind::Thunderstore => "thunderstore",
             SourceKind::GameBanana => "gamebanana",
+            SourceKind::Nexus => "nexus",
             SourceKind::Local => "local",
         }
     }
@@ -65,6 +72,7 @@ impl SourceKind {
             SourceKind::CurseForge => "CurseForge",
             SourceKind::Thunderstore => "Thunderstore",
             SourceKind::GameBanana => "GameBanana",
+            SourceKind::Nexus => "Nexus Mods",
             SourceKind::Local => "your file",
         }
     }
@@ -90,7 +98,7 @@ impl SourceKind {
 
     /// Whether using this source needs a key the user must obtain themselves.
     pub fn needs_key(self) -> bool {
-        matches!(self, SourceKind::CurseForge)
+        matches!(self, SourceKind::CurseForge | SourceKind::Nexus)
     }
 }
 
@@ -207,9 +215,30 @@ impl ModId {
                 format!("https://thunderstore.io/package/{}/{}/", self.owner, self.repo)
             }
             SourceKind::GameBanana => format!("https://gamebanana.com/mods/{}", self.repo),
+            SourceKind::Nexus => match self.repo.strip_prefix("collection/") {
+                Some(slug) => format!("https://www.nexusmods.com/games/{}/collections/{slug}", self.owner),
+                None => format!("https://www.nexusmods.com/{}/mods/{}", self.owner, self.repo),
+            },
             SourceKind::Local => String::new(),
         }
     }
+}
+
+/// A Nexus Mods mod page, in either of the site's spellings:
+/// `nexusmods.com/<domain>/mods/<n>` and `nexusmods.com/games/<domain>/mods/<n>`
+/// (the newer site), with `www.` or `next.` in front. `bare` has no scheme and
+/// no `www.`.
+pub fn nexus_mod_url(bare: &str) -> Option<ModId> {
+    let rest = bare
+        .strip_prefix("nexusmods.com/")
+        .or_else(|| bare.strip_prefix("next.nexusmods.com/"))?;
+    let parts: Vec<&str> = rest.split(['/', '?', '#']).filter(|p| !p.is_empty()).collect();
+    let (domain, n) = match parts.as_slice() {
+        ["games", domain, "mods", n, ..] | [domain, "mods", n, ..] => (*domain, *n),
+        _ => return None,
+    };
+    let number: u64 = n.parse().ok()?;
+    Some(nexus::mod_id(domain, number))
 }
 
 /// `owner/repo` or `host/owner/repo`. A leading segment containing a dot is a
@@ -308,6 +337,9 @@ impl FromStr for ModId {
                 }
             }
         }
+        if let Some(id) = nexus_mod_url(bare) {
+            return Ok(id);
+        }
         if let Some(rest) = bare.strip_prefix("curseforge.com/") {
             // curseforge.com/minecraft/mc-mods/<slug>
             if let Some(slug) = rest.split('/').filter(|p| !p.is_empty()).next_back() {
@@ -342,6 +374,18 @@ impl FromStr for ModId {
                 "modrinth" | "mr" => Ok(ModId::project(SourceKind::Modrinth, rest)),
                 "curseforge" | "cf" => Ok(ModId::project(SourceKind::CurseForge, rest)),
                 "gamebanana" | "gb" => Ok(ModId::project(SourceKind::GameBanana, rest)),
+                // `nexus:<domain>/<number>`: Nexus numbers mods per game.
+                "nexus" | "nexusmods" => {
+                    let (domain, number) = rest.split_once('/').unwrap_or(("", rest));
+                    let number = number.trim_matches('/');
+                    if domain.is_empty() || !number.chars().all(|c| c.is_ascii_digit()) || number.is_empty() {
+                        return Err(Error::other(format!(
+                            "`{s}` is not a Nexus Mods id; expected `nexus:<game>/<number>`, \
+                             as in `nexus:cyberpunk2077/107`"
+                        )));
+                    }
+                    Ok(nexus::mod_id(domain, number.parse().unwrap_or(0)))
+                }
                 // Thunderstore addresses a package as namespace/name. Its own
                 // `Namespace-Name-Version` spelling is a *dependency* string
                 // and carries a version, so it is parsed where versions mean
@@ -363,7 +407,7 @@ impl FromStr for ModId {
                 }
                 other => Err(Error::other(format!(
                     "unknown mod source `{other}`. Supported: github, gitlab, gitea, \
-                     codeberg, modrinth, curseforge, thunderstore, gamebanana"
+                     codeberg, modrinth, curseforge, thunderstore, gamebanana, nexus"
                 ))),
             };
         }
@@ -663,7 +707,8 @@ fn preference(hit: &SearchHit) -> u8 {
         SourceKind::Modrinth => 0,
         SourceKind::Thunderstore | SourceKind::GameBanana => 1,
         SourceKind::GitHub | SourceKind::GitLab | SourceKind::Gitea => 2,
-        SourceKind::CurseForge => 3,
+        // Both need a key, and Nexus's free downloads need a click each.
+        SourceKind::CurseForge | SourceKind::Nexus => 3,
         SourceKind::Local => 4,
     };
     if hit.installable == Some(false) {
@@ -1052,9 +1097,27 @@ mod tests {
 
     #[test]
     fn rejects_unknown_sources_by_name() {
-        let err = "nexus:12345".parse::<ModId>().unwrap_err().to_string();
-        assert!(err.contains("nexus"), "{err}");
+        let err = "moddb:12345".parse::<ModId>().unwrap_err().to_string();
+        assert!(err.contains("moddb"), "{err}");
         assert!(err.contains("modrinth"), "should list what is supported: {err}");
+    }
+
+    #[test]
+    fn parses_nexus_ids_and_urls() {
+        let expected = nexus::mod_id("cyberpunk2077", 107);
+        for input in [
+            "nexus:cyberpunk2077/107",
+            "https://www.nexusmods.com/cyberpunk2077/mods/107",
+            "https://www.nexusmods.com/cyberpunk2077/mods/107?tab=files",
+            "https://www.nexusmods.com/games/cyberpunk2077/mods/107",
+            "https://next.nexusmods.com/cyberpunk2077/mods/107",
+        ] {
+            assert_eq!(input.parse::<ModId>().unwrap(), expected, "input: {input}");
+        }
+        assert_eq!(expected.to_string(), "nexus:cyberpunk2077/107");
+        assert_eq!(expected.web_url(), "https://www.nexusmods.com/cyberpunk2077/mods/107");
+        // A number alone does not say which game.
+        assert!("nexus:107".parse::<ModId>().is_err());
     }
 
     #[test]

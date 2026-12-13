@@ -166,7 +166,7 @@
     </div>
 
     <div class="paste">
-      <input class="grow" bind:value={link} placeholder="Paste a mod link (Modrinth, CurseForge, GitHub…)" onkeydown={(e) => e.key === "Enter" && addLink()} />
+      <input class="grow" bind:value={link} placeholder="Paste a mod link (Modrinth, CurseForge, Nexus, GitHub…)" onkeydown={(e) => e.key === "Enter" && addLink()} />
       <button onclick={addLink} disabled={!link.trim()}><Icon name="link" size={18} />Add</button>
       <button onclick={addFile}><Icon name="file" size={18} />From file…</button>
     </div>

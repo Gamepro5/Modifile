@@ -240,6 +240,7 @@ mod tests {
             install: vec![],
             readable_extensions: vec!["lua".into(), "toc".into()],
             executable_extensions: vec!["dll".into(), "jar".into()],
+            companions: Vec::new(),
         })
         .unwrap()
     }

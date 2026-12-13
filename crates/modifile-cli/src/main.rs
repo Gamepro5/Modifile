@@ -43,6 +43,11 @@ enum Command {
         /// Overwolf; it cannot be shipped with an open-source app.
         #[arg(long)]
         curseforge: bool,
+        /// Save a Nexus Mods API key instead: your personal key, from your
+        /// Nexus account's API settings. Free accounts still download through
+        /// the website's "Mod Manager Download" button.
+        #[arg(long, conflicts_with = "curseforge")]
+        nexus: bool,
         /// Fetch CurseForge files whose authors disabled third-party downloads.
         ///
         /// The bytes are the same ones your browser would get, but the API
@@ -557,8 +562,9 @@ fn run() -> Result<()> {
         Command::Auth {
             token,
             curseforge,
+            nexus,
             curseforge_direct,
-        } => cmd_auth(&paths, token, curseforge, curseforge_direct),
+        } => cmd_auth(&paths, token, curseforge, nexus, curseforge_direct),
         Command::New {
             name,
             game,
@@ -1474,6 +1480,7 @@ fn cmd_auth(
     paths: &Paths,
     token: Option<String>,
     curseforge: bool,
+    nexus: bool,
     curseforge_direct: Option<bool>,
 ) -> Result<()> {
     // A setting, not a credential: handle it and stop.
@@ -1503,6 +1510,11 @@ fn cmd_auth(
                     "Paste your CurseForge API key (get one at \
                      https://console.curseforge.com/; it is issued to you personally):"
                 );
+            } else if nexus {
+                eprintln!(
+                    "Paste your Nexus Mods API key (your personal key, at {}):",
+                    modifile_core::source::nexus::KEY_URL
+                );
             } else {
                 eprintln!("Paste a GitHub token (it is only used for read-only API calls):");
             }
@@ -1523,6 +1535,10 @@ fn cmd_auth(
         )?;
         println!("CurseForge key saved. Mods whose authors disabled third-party downloads");
         println!("will still be unavailable. That is their setting, not a key problem.");
+    } else if nexus {
+        modifile_core::paths::write_atomic(&paths.nexus_key_file(), token.as_bytes())?;
+        println!("Nexus Mods key saved. Premium accounts download directly; free accounts");
+        println!("download by pressing \"Mod Manager Download\" on the mod's page.");
     } else {
         modifile_core::paths::write_atomic(&paths.token_file(), token.as_bytes())?;
         println!("Token saved. API budget is now 5000 requests/hour and revalidations are free.");

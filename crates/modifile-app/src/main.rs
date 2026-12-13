@@ -8,6 +8,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod nexus_window;
+mod nxm;
 mod rescue;
 
 use std::collections::{BTreeMap, HashMap};
@@ -19,7 +21,7 @@ use modifile_core::pack::{CompiledPack, TargetKind};
 use modifile_core::profile::{InstallMode, ModEntry, ProfileId};
 use modifile_core::{Engine, Lock, ModId, Paths, Profile};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{Mutex, RwLock};
 
 type Res<T> = Result<T, String>;
@@ -40,6 +42,11 @@ struct App {
     pending_updates: Mutex<HashMap<String, modifile_core::packupdate::PackUpdate>>,
     /// Each game's artwork, looked up once per run.
     art: Mutex<HashMap<String, modifile_core::gameart::GameArt>>,
+    /// `nxm://` links that arrived and the window has not taken yet: the one
+    /// this copy was started with, and any handed over by later copies.
+    nexus_links: Arc<std::sync::Mutex<Vec<String>>>,
+    /// The files the Nexus window is walking through, while it is open.
+    nexus_queue: nexus_window::Shared,
 }
 
 fn load_token(paths: &Paths) -> Option<String> {
@@ -627,6 +634,7 @@ async fn list_games(state: State<'_, App>) -> Res<Vec<GameView>> {
                 (pack.pack.search.modrinth, "Modrinth"),
                 (pack.pack.search.curseforge_modpack_class_id.is_some(), "CurseForge"),
                 (pack.pack.search.thunderstore_community.is_some(), "Thunderstore"),
+                (pack.pack.search.nexus_game.is_some(), "Nexus Mods"),
             ]
             .into_iter()
             .filter_map(|(has, name)| has.then_some(name))
@@ -2544,6 +2552,9 @@ struct SettingsView {
     version: String,
     update_checks: bool,
     auto_update: bool,
+    nexus_key: bool,
+    /// Who opens `nxm://` links now: `modifile`, `other` or `none`.
+    nexus_links: nxm::Handler,
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -2563,6 +2574,8 @@ async fn settings(state: State<'_, App>) -> Res<SettingsView> {
         version: env!("CARGO_PKG_VERSION").to_string(),
         update_checks: engine.checks_for_updates(),
         auto_update: engine.auto_updates(),
+        nexus_key: engine.has_nexus_key(),
+        nexus_links: nxm::handler(),
     })
 }
 
@@ -2576,6 +2589,8 @@ async fn set_setting(state: State<'_, App>, key: String, value: String) -> Res<(
         "curseforge_direct" => engine.set_curseforge_direct(value == "true"),
         "update_checks" => engine.set_update_checks(value == "true"),
         "auto_update" => engine.set_auto_update(value == "true"),
+        "nexus_key" => engine.set_nexus_key(&value),
+        "nexus_links" => return nxm::register(value == "true"),
         other => return Err(format!("unknown setting `{other}`")),
     }
     .map_err(err)
@@ -2706,6 +2721,152 @@ fn relaunch(app: AppHandle) -> Res<()> {
     Ok(())
 }
 
+/// The `nxm://` links that arrived and have not been dealt with yet. Taking
+/// them empties the queue, so each is acted on once.
+#[tauri::command]
+fn take_nexus_links(state: State<'_, App>) -> Vec<String> {
+    std::mem::take(&mut *state.nexus_links.lock().unwrap_or_else(|p| p.into_inner()))
+}
+
+/// What an `nxm://` link asks for.
+#[derive(Serialize)]
+struct NexusLinkView {
+    /// `file` or `collection`.
+    kind: &'static str,
+    /// Our game id for Nexus's game.
+    game: String,
+    game_name: String,
+    /// A file link's mod, as a mod id (`nexus:domain/number`).
+    mod_id: Option<String>,
+    file_id: Option<u64>,
+    /// A collection link, ready for `import_modpack`.
+    source: Option<String>,
+}
+
+/// Take an `nxm://` link: a file link's permission to download is kept, so
+/// the download can now go ahead; what it asks for is returned for the
+/// window to act on.
+#[tauri::command(rename_all = "snake_case")]
+async fn nexus_link(state: State<'_, App>, link: String) -> Res<NexusLinkView> {
+    use modifile_core::source::nexus::{self, Link};
+    let engine = state.engine.read().await;
+    let parsed = engine.accept_nexus_link(&link).map_err(err)?;
+    let domain = match &parsed {
+        Link::File { domain, .. } | Link::Collection { domain, .. } => domain.clone(),
+    };
+    let pack = engine.pack_for_nexus(&domain).ok_or_else(|| {
+        format!(
+            "That link is for a game Modifile has no pack for (Nexus calls it `{domain}`). Add the game \
+             first, with `nexus_game = \"{domain}\"` under [search] in its pack."
+        )
+    })?;
+    let (game, game_name) = (pack.pack.game.id.clone(), pack.pack.game.name.clone());
+    Ok(match parsed {
+        Link::File { domain, mod_id, file_id, .. } => NexusLinkView {
+            kind: "file",
+            game,
+            game_name,
+            mod_id: Some(nexus::mod_id(&domain, mod_id).to_string()),
+            file_id: Some(file_id),
+            source: None,
+        },
+        Link::Collection { domain, slug, revision } => NexusLinkView {
+            kind: "collection",
+            game,
+            game_name,
+            mod_id: None,
+            file_id: None,
+            source: Some(match revision {
+                Some(n) => format!("nexus-collection:{domain}/{slug}/{n}"),
+                None => format!("nexus-collection:{domain}/{slug}"),
+            }),
+        },
+    })
+}
+
+/// Put the file a Nexus link named into a profile: the mod is added if it is
+/// not there yet, and held at that file unless it is the one Modifile would
+/// have taken anyway (the newest main file), so a click on an older or
+/// optional file gets that file.
+#[tauri::command(rename_all = "snake_case")]
+async fn nexus_add_file(
+    app: AppHandle,
+    state: State<'_, App>,
+    game: String,
+    name: String,
+    mod_id: String,
+    file_id: u64,
+) -> Res<modifile_core::resolve::AddOutcome> {
+    use modifile_core::source::nexus::parse_placeholder;
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let mut profile = load_profile(&state.paths, &game, &name)?;
+    refuse_while_running(&engine, pack, &profile)?;
+    let id: ModId = mod_id.parse().map_err(err)?;
+    let outcome = if profile.mods.iter().any(|m| m.id == id) {
+        modifile_core::resolve::AddOutcome::default()
+    } else {
+        engine.add_mod(pack, &mut profile, id.clone(), true).await.map_err(err)?
+    };
+    let file_of = |r: &modifile_core::source::Release| {
+        r.assets.first().and_then(|a| parse_placeholder(&a.download_url)).map(|(_, _, f)| f)
+    };
+    let (newest, _) = engine.nexus.releases(&id, None).await.map_err(err)?;
+    let chosen = if newest.first().and_then(file_of) == Some(file_id) {
+        None
+    } else {
+        let (exact, _) = engine.nexus.releases(&id, Some(file_id)).await.map_err(err)?;
+        Some(exact.into_iter().next().map(|r| r.tag).ok_or("Nexus does not list that file")?)
+    };
+    if let Some(entry) = profile.mods.iter_mut().find(|m| m.id == id) {
+        entry.enabled = true;
+        match &chosen {
+            Some(tag) => {
+                entry.file = Some(file_id.to_string());
+                entry.pin = Some(tag.clone());
+            }
+            // Only a hold that a Nexus link put there is lifted: one the
+            // user set by hand on a different file stays.
+            None if entry.file.is_some() => {
+                entry.file = None;
+                entry.pin = None;
+            }
+            None => {}
+        }
+    }
+    save_profile(&state.paths, &profile)?;
+    for added in &outcome.added {
+        say(&app, "good", format!("added {} {}", added.id.display(), added.version));
+    }
+    if let Some(tag) = chosen {
+        say(&app, "info", format!("{} is held at {tag}, the file chosen on Nexus", id.display()));
+    }
+    Ok(outcome)
+}
+
+/// Open the Nexus window on the file pages a free account must start its
+/// downloads from. `auto` presses Slow download on each page.
+#[tauri::command(rename_all = "snake_case")]
+fn nexus_fetch(app: AppHandle, state: State<'_, App>, game: String, name: String, pages: Vec<String>, auto: bool) -> Res<()> {
+    let data_dir = state.paths.home.join("nexus-browser");
+    nexus_window::open(&app, &state.nexus_queue, data_dir, &game, &name, &pages, auto)
+}
+
+/// Who the Nexus key belongs to and whether the account can download
+/// without the website. Asked once per run.
+#[derive(Serialize)]
+struct NexusAccountView {
+    name: String,
+    premium: bool,
+}
+
+#[tauri::command]
+async fn nexus_account(state: State<'_, App>) -> Res<NexusAccountView> {
+    let nexus = state.engine.read().await.nexus.clone();
+    let account = nexus.account().await.map_err(err)?;
+    Ok(NexusAccountView { name: account.name, premium: account.is_premium })
+}
+
 #[derive(Serialize)]
 struct LaunchInfo {
     /// What Play will start, in words; `None` when nothing is known.
@@ -2785,6 +2946,15 @@ async fn clean_downloads(state: State<'_, App>) -> Res<String> {
 fn main() {
     let paths = Paths::discover().unwrap_or_else(|_| Paths::rooted("."));
     let _ = paths.ensure();
+    // Started by a Nexus "Mod Manager Download" link: give it to the copy
+    // that is already open, if there is one, and go. Only a start with a link
+    // ever does this, so the relaunch after an update is never turned away.
+    let start_link = nxm::link_in_args();
+    if let Some(link) = &start_link {
+        if nxm::hand_over(&paths, link) {
+            return;
+        }
+    }
     // Before anything can fail: a crash must still leave a way to update, and
     // the window must have a webview to draw in.
     rescue::install_panic_hook(&paths);
@@ -2793,15 +2963,44 @@ fn main() {
     let engine = Engine::open(paths.clone(), load_token(&paths)).expect("opening Modifile's data folder");
     engine.tidy_after_update();
 
+    let nexus_links = Arc::new(std::sync::Mutex::new(start_link.into_iter().collect::<Vec<_>>()));
+    let listener_paths = paths.clone();
+    let inbox = nexus_links.clone();
+    let nexus_queue: nexus_window::Shared = Arc::new(std::sync::Mutex::new(None));
+    let window_queue = nexus_queue.clone();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .setup(move |app| {
+            // Links from later copies: queued, then the window is told and
+            // brought forward, since the browser has the focus.
+            let handle = app.handle().clone();
+            nxm::listen(&listener_paths, move |link| {
+                // While the Nexus window is open, a link that went through
+                // the system instead of straight to it is still its own.
+                if nexus_window::is_open(&handle) {
+                    let (app, queue) = (handle.clone(), window_queue.clone());
+                    tauri::async_runtime::spawn(async move { nexus_window::arrived(&app, &queue, &link).await });
+                    return;
+                }
+                inbox.lock().unwrap_or_else(|p| p.into_inner()).push(link);
+                let _ = handle.emit("nexus-link", ());
+                if let Some(window) = handle.webview_windows().into_values().next() {
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                }
+            });
+            Ok(())
+        })
         .manage(App {
             paths,
             engine: Arc::new(RwLock::new(engine)),
             summaries: Mutex::new(HashMap::new()),
             pending_updates: Mutex::new(HashMap::new()),
             art: Mutex::new(HashMap::new()),
+            nexus_links,
+            nexus_queue,
         })
         .invoke_handler(tauri::generate_handler![
             list_games,
@@ -2876,6 +3075,11 @@ fn main() {
             app_update_install,
             relaunch,
             smoke_done,
+            take_nexus_links,
+            nexus_link,
+            nexus_add_file,
+            nexus_account,
+            nexus_fetch,
         ])
         .run(tauri::generate_context!())
         .expect("running Modifile");

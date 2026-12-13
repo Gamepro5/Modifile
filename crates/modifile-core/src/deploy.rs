@@ -371,6 +371,33 @@ pub fn plan(
         }
     }
 
+    // Siblings the game insists on (a `.sig` beside each `.pak`), linked
+    // from the game's own copy where a mod brought none. Only files the plan
+    // places get one, so they come and go with the mod that needs them.
+    if !pack.pack.companions.is_empty() {
+        let mut extra: Vec<PlannedFile> = Vec::new();
+        for planned in claims.values() {
+            let Some(rule) = pack.companion_for(&planned.rel) else { continue };
+            let sibling = planned.rel.with_extension(&rule.add);
+            if claims.contains_key(&sibling) || extra.iter().any(|e| e.rel == sibling) {
+                continue;
+            }
+            let Some(src) = first_match(root, &rule.from) else { continue };
+            extra.push(PlannedFile {
+                rel: sibling,
+                base: planned.base,
+                size: std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0),
+                src,
+                mod_id: planned.mod_id.clone(),
+                store_sha: planned.store_sha.clone(),
+                mutable: false,
+            });
+        }
+        for file in extra {
+            claims.insert(file.rel.clone(), file);
+        }
+    }
+
     let conflicts = contested
         .into_iter()
         .map(|(rel, losers)| Conflict {
@@ -405,6 +432,28 @@ pub fn plan(
         empty_mods,
         missing_loader,
     })
+}
+
+/// The first file, by name, matching `pattern` under `root`: a path whose last
+/// part may be a glob, as in `RED/Content/Paks/*.sig`.
+fn first_match(root: &Path, pattern: &str) -> Option<PathBuf> {
+    let pattern = pattern.replace('\\', "/");
+    let (dir, name) = pattern.rsplit_once('/').unwrap_or(("", pattern.as_str()));
+    let dir = root.join(dir);
+    let matcher = globset::GlobBuilder::new(name)
+        .case_insensitive(true)
+        .build()
+        .ok()?
+        .compile_matcher();
+    let mut found: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .filter(|p| p.file_name().is_some_and(|n| matcher.is_match(n)))
+        .collect();
+    found.sort();
+    found.into_iter().next()
 }
 
 // ---------------------------------------------------------------------------
@@ -1024,6 +1073,7 @@ mod tests {
             ],
             readable_extensions: vec!["lua".into()],
             executable_extensions: vec!["dll".into()],
+            companions: Vec::new(),
         })
         .unwrap()
     }
@@ -1371,6 +1421,24 @@ mod tests {
         std::fs::write(&file, b"tampered with").unwrap();
         assert!(!still_ours(&file, &record));
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_companion_comes_from_the_first_matching_game_file() {
+        let dir = std::env::temp_dir().join(format!("modifile-companion-{}", crate::paths::now_millis()));
+        let paks = dir.join("RED/Content/Paks");
+        std::fs::create_dir_all(paks.join("~mods")).unwrap();
+        std::fs::write(paks.join("pakchunk1-WindowsNoEditor.sig"), b"b").unwrap();
+        std::fs::write(paks.join("pakchunk0-WindowsNoEditor.sig"), b"a").unwrap();
+        std::fs::write(paks.join("pakchunk0-WindowsNoEditor.pak"), b"p").unwrap();
+
+        let found = first_match(&dir, "RED/Content/Paks/*.sig").unwrap();
+        assert_eq!(found.file_name().unwrap(), "pakchunk0-WindowsNoEditor.sig");
+        // Case does not matter, and a folder is never taken for a file.
+        assert!(first_match(&dir, "red/content/paks/*.SIG").is_some() || cfg!(not(windows)));
+        assert!(first_match(&dir, "RED/Content/Paks/~mod*").is_none());
+        assert!(first_match(&dir, "Missing/*.sig").is_none());
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -22,10 +22,18 @@ export interface Toast { id: number; level: LogLine["level"]; text: string; acti
 export interface ToastAction { label: string; run: () => void }
 
 /// A button for errors that have one obvious fix: a missing or refused
-/// CurseForge key, or GitHub's rate limit, both fixed in Settings → Sources.
-function actionFor(text: string): ToastAction | undefined {
+/// CurseForge or Nexus key, or GitHub's rate limit, all fixed in Settings →
+/// Sources; or a Nexus file a free account must start from the website.
+export function actionFor(text: string): ToastAction | undefined {
   if (/console\.curseforge\.com|CurseForge.*API key|API key.*CurseForge/i.test(text)) {
     return { label: "Set up a CurseForge key", run: () => go({ page: "settings" }) };
+  }
+  const nexusPage = text.match(/https:\/\/www\.nexusmods\.com\/[^\s)]*nmm=1/);
+  if (nexusPage) {
+    return { label: "Open on Nexus", run: () => openLink(nexusPage[0]) };
+  }
+  if (/Nexus.*API key|API key.*Nexus/i.test(text)) {
+    return { label: "Set up a Nexus key", run: () => go({ page: "settings" }) };
   }
   if (/rate limit/i.test(text) && /github/i.test(text)) {
     return { label: "Add a GitHub token", run: () => go({ page: "settings" }) };
@@ -59,6 +67,9 @@ export const ui = $state({
   /// Profiles whose game is running with their mods in it, by `game/name`,
   /// saying what is running. Their mods cannot be changed until it closes.
   running: {} as Record<string, string>,
+  /// Bumped, by `game/name`, when something outside a profile's page changed
+  /// its mods (a Nexus link): the page reloads and downloads what is new.
+  refresh: {} as Record<string, number>,
 });
 
 /// True, with a message saying why, when this profile's game is running and
@@ -365,6 +376,115 @@ export async function openFolder(path: string) {
   }
 }
 
+/// Act on the Nexus links waiting: the one Modifile was started with, and
+/// any the website opened since.
+export async function takeNexusLinks() {
+  let links: string[] = [];
+  try {
+    links = await api.takeNexusLinks();
+  } catch {
+    return;
+  }
+  for (const link of links) await nexusLink(link);
+}
+
+/// A "Mod Manager Download" link from Nexus's website. A file goes into the
+/// profile on screen (or the game's only profile) and downloads; a
+/// collection is imported as a new profile.
+async function nexusLink(link: string) {
+  let info;
+  try {
+    info = await api.nexusLink(link);
+  } catch (e) {
+    toast("error", String(e));
+    return;
+  }
+  if (info.kind === "collection" && info.source) {
+    const done = await run("pack-import", "Importing the collection", () => api.importModpack(info.game, info.source!));
+    if (!done) return;
+    await refreshGames();
+    for (const note of done.notes) log("info", note);
+    toast("good", `Imported as ${done.profile} with ${done.mods} mods. Downloading now.`);
+    go({ page: "profile", game: done.game, name: done.profile, download: true });
+    return;
+  }
+  if (!info.mod_id || info.file_id === null) return;
+  const r = ui.route;
+  const profiles = gameById(info.game)?.profiles ?? [];
+  const name =
+    r.page === "profile" && r.game === info.game ? r.name : profiles.length === 1 ? profiles[0].name : null;
+  if (!name) {
+    toast(
+      "warn",
+      profiles.length
+        ? `Nexus sent a ${info.game_name} file. Open the profile it is for, then press Mod Manager Download again.`
+        : `Nexus sent a ${info.game_name} file. Make a ${info.game_name} profile first, then press Mod Manager Download again.`,
+      12000,
+    );
+    go({ page: "game", game: info.game });
+    return;
+  }
+  if (blockedByGame(info.game, name)) return;
+  const added = await run("nexus-file", "Adding from Nexus", () => api.nexusAddFile(info.game, name, info.mod_id!, info.file_id!));
+  if (added === undefined) return;
+  const key = `${info.game}/${name}`;
+  toast("good", added.added.length ? `Added to ${name} from Nexus. Downloading now.` : `Downloading the Nexus file for ${name}.`);
+  if (!(r.page === "profile" && r.game === info.game && r.name === name)) {
+    go({ page: "profile", game: info.game, name });
+  }
+  ui.refresh[key] = (ui.refresh[key] ?? 0) + 1;
+}
+
+// Whether the Nexus window presses Slow download by itself. Kept in the
+// window's storage: it is a choice about this computer's account.
+const NEXUS_AUTO_KEY = "modifile.nexus.autoclick";
+export function nexusAutoClick(): boolean {
+  try {
+    return localStorage.getItem(NEXUS_AUTO_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+export function setNexusAutoClick(on: boolean) {
+  try {
+    localStorage.setItem(NEXUS_AUTO_KEY, String(on));
+  } catch {
+    /* not remembered: it is off again next start */
+  }
+}
+
+/// The Nexus file pages that failed downloads point at: the ones a free
+/// account has to start from the website.
+export function nexusPages(details: (string | null | undefined)[]): string[] {
+  const pages = new Set<string>();
+  for (const d of details) {
+    const m = d?.match(/https:\/\/www\.nexusmods\.com\/[^\s)]*file_id=\d+[^\s)]*/);
+    if (m) pages.add(m[0].replace(/[.,]$/, ""));
+  }
+  return [...pages];
+}
+
+/// Walk the Nexus window through these files for a profile.
+export async function fetchFromNexus(game: string, name: string, pages: string[]) {
+  if (!pages.length) return;
+  const auto = nexusAutoClick();
+  if (await run("nexus-fetch", "Opening Nexus", () => api.nexusFetch(game, name, pages, auto)) === undefined) return;
+  toast(
+    "info",
+    auto
+      ? `Getting ${pages.length} file(s) from Nexus in the background. Its window shows only if you need to log in.`
+      : `Nexus is open. Log in once if it asks, then press Slow download on each file; the next one opens by itself.`,
+    9000,
+  );
+}
+
+listen<{ game: string; name: string; got: number; left: number }>("nexus-fetch-done", (e) => {
+  const { game, name, got, left } = e.payload;
+  if (got) ui.refresh[`${game}/${name}`] = (ui.refresh[`${game}/${name}`] ?? 0) + 1;
+  if (left) toast("warn", `Nexus window closed with ${left} file(s) still to get. ${got ? `Downloading the ${got} it got.` : ""}`);
+  else if (got) toast("good", `Got all ${got} from Nexus. Downloading now.`);
+});
+listen("nexus-link", () => takeNexusLinks());
 listen<{ level: LogLine["level"]; text: string }>("activity", (e) => log(e.payload.level, e.payload.text));
 listen<{ key: string; done: number; total: number; label: string | null }>("progress", (e) => {
   const { key, done, total, label } = e.payload;

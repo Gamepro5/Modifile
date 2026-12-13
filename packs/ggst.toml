@@ -1,0 +1,76 @@
+schema = 1
+
+[game]
+id = "ggst"
+name = "GUILTY GEAR -STRIVE-"
+description = '''
+Skins, colours, sounds and UI mods, installed as .pak files into RED\Content\Paks\~mods. Most come from GameBanana; Nexus Mods works too with your own Nexus API key (Settings, then Sources).
+The game loads a .pak only with a .sig of the same name beside it. A mod that ships without one gets a copy of the game's own .sig, as the usual installer does.
+Each mod goes in a folder of its own inside ~mods, so two mods' files never overwrite each other. When two mods change the same character or colour, the game picks one; switch off the one you do not want.
+Mods are cosmetic and seen only by you, but this is an online game: use them at your own risk.
+Mods that need UE4SS (a ue4ss folder in the download) are not installed.'''
+maintainers = ["bundled"]
+
+# The game reads its paks when it starts and keeps them open.
+[running]
+allow_changes = false
+note = "Close GUILTY GEAR -STRIVE- first: it reads its mods only when it starts."
+
+[search]
+gamebanana_game_id = 11534
+nexus_game = "guiltygearstrive"
+
+[paths]
+mods = "RED/Content/Paks/~mods"
+
+[assets]
+prefer = ["*.zip", "*.7z", "*.rar"]
+accept = ["*.pak"]
+reject = ["*.exe", "*.msi", "*.bat", "*.cmd", "*.scr"]
+unpack = ["*.zip", "*.7z", "*.rar"]
+
+# Every mod goes in a folder of its own inside ~mods (`wrap`), named after the
+# download; the engine reads ~mods and every folder in it.
+
+# Packed with the folder it goes in: …/~mods/<files>.
+[[install]]
+match = "**/~mods/**/*.{pak,sig,utoc,ucas}"
+into = "mods"
+strip = "~mods/"
+wrap = true
+
+# Anywhere else in the archive: the files themselves, without the author's
+# folders, which are as often "Colour 3/" as they are anything the game cares
+# about.
+[[install]]
+match = "**/*.{pak,sig,utoc,ucas}"
+into = "mods"
+flatten = true
+wrap = true
+
+# Everything else (readmes, previews, UE4SS scripts) matches no rule and is
+# not installed.
+
+# The game's own signature file stands in for a mod's missing one.
+[[companions]]
+for = "red/content/paks/~mods/**/*.pak"
+add = "sig"
+from = "RED/Content/Paks/*.sig"
+
+[[targets]]
+id = "client"
+name = "GUILTY GEAR -STRIVE-"
+kind = "client"
+markers = ["GGST.exe"]
+processes = ["GGST.exe", "GGST-Win64-Shipping.exe"]
+candidates = [
+  "${ProgramFiles(x86)}/Steam/steamapps/common/GUILTY GEAR -STRIVE-",
+  "${ProgramFiles}/Steam/steamapps/common/GUILTY GEAR -STRIVE-",
+  "${ProgramFiles(x86)}/Steam/steamapps/common/GUILTY GEAR STRIVE",
+  "${HOME}/.steam/steam/steamapps/common/GUILTY GEAR -STRIVE-",
+  "${HOME}/.local/share/Steam/steamapps/common/GUILTY GEAR -STRIVE-",
+]
+
+[targets.steam]
+app_id = 1384160
+dir = "GUILTY GEAR -STRIVE-"

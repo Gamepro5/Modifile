@@ -907,3 +907,74 @@ fn sims4_takes_archives_and_bare_files() {
     assert!(!sims.should_unpack("tool.ts4script"));
     assert!(!sims.should_unpack("cc.package"));
 }
+
+// --- Cyberpunk 2077 and GUILTY GEAR -STRIVE- -------------------------------
+
+/// Where one archive entry lands in a bundled pack's client target.
+fn dest_in(pack_name: &str, path: &str, folder: &str) -> Option<String> {
+    let p = pack(pack_name);
+    let client = p.target("client").unwrap();
+    let rule = p.rule_for(path, "client")?;
+    if rule.skip {
+        return None;
+    }
+    p.destination_in(path, client, rule, folder)
+        .map(|d| d.to_string_lossy().replace('\\', "/"))
+}
+
+#[test]
+fn cyberpunk_mods_land_where_the_game_reads_them_whatever_the_wrapping() {
+    let cp = |path: &str| dest_in("cyberpunk2077.toml", path, "MyMod");
+    // Mirrors the game folder.
+    assert_eq!(cp("archive/pc/mod/thing.archive").as_deref(), Some("archive/pc/mod/thing.archive"));
+    assert_eq!(cp("bin/x64/plugins/cyber_engine_tweaks/mods/x/init.lua").as_deref(),
+        Some("bin/x64/plugins/cyber_engine_tweaks/mods/x/init.lua"));
+    assert_eq!(cp("r6/scripts/Mod/a.reds").as_deref(), Some("r6/scripts/Mod/a.reds"));
+    assert_eq!(cp("r6/tweaks/Mod/a.yaml").as_deref(), Some("r6/tweaks/Mod/a.yaml"));
+    assert_eq!(cp("red4ext/plugins/ArchiveXL/ArchiveXL.dll").as_deref(), Some("red4ext/plugins/ArchiveXL/ArchiveXL.dll"));
+    // The same inside a folder of the author's.
+    assert_eq!(cp("My Mod v2/archive/pc/mod/thing.archive").as_deref(), Some("archive/pc/mod/thing.archive"));
+    // The old patch folder goes to mod.
+    assert_eq!(cp("archive/pc/patch/old.archive").as_deref(), Some("archive/pc/mod/old.archive"));
+    // REDmod folders.
+    assert_eq!(cp("mods/CoolMod/info.json").as_deref(), Some("mods/CoolMod/info.json"));
+    // Loose files.
+    assert_eq!(cp("thing.archive").as_deref(), Some("archive/pc/mod/thing.archive"));
+    assert_eq!(cp("Some Folder/thing.archive.xl").as_deref(), Some("archive/pc/mod/thing.archive.xl"));
+    assert_eq!(cp("script.reds").as_deref(), Some("r6/scripts/MyMod/script.reds"));
+    // Not game files.
+    assert_eq!(cp("fomod/ModuleConfig.xml"), None);
+    assert_eq!(cp("readme.txt"), None);
+    assert_eq!(cp("preview.png"), None);
+}
+
+#[test]
+fn strive_paks_go_in_a_folder_of_their_own_in_mods() {
+    let gg = |path: &str| dest_in("ggst.toml", path, "SolSkin");
+    assert_eq!(gg("Sol_P.pak").as_deref(), Some("RED/Content/Paks/~mods/SolSkin/Sol_P.pak"));
+    assert_eq!(gg("Colour 3/Sol_P.sig").as_deref(), Some("RED/Content/Paks/~mods/SolSkin/Sol_P.sig"));
+    assert_eq!(gg("RED/Content/Paks/~mods/Sol/Sol_P.pak").as_deref(),
+        Some("RED/Content/Paks/~mods/SolSkin/Sol/Sol_P.pak"));
+    assert_eq!(gg("Sol_P.utoc").as_deref(), Some("RED/Content/Paks/~mods/SolSkin/Sol_P.utoc"));
+    assert_eq!(gg("readme.txt"), None);
+    assert_eq!(gg("preview.jpg"), None);
+}
+
+#[test]
+fn strive_paks_want_a_sig_and_nothing_else_does() {
+    let gg = pack("ggst.toml");
+    let sig = gg
+        .companion_for(std::path::Path::new("RED/Content/Paks/~mods/SolSkin/Sol_P.pak"))
+        .expect("a pak in ~mods needs a sig");
+    assert_eq!(sig.add, "sig");
+    assert!(gg.companion_for(std::path::Path::new("RED/Content/Paks/~mods/SolSkin/Sol_P.sig")).is_none());
+    assert!(gg.companion_for(std::path::Path::new("RED/Content/Paks/pakchunk0.pak")).is_none());
+}
+
+#[test]
+fn nexus_games_say_where_on_nexus_they_are() {
+    assert_eq!(pack("cyberpunk2077.toml").pack.search.nexus_game.as_deref(), Some("cyberpunk2077"));
+    let gg = pack("ggst.toml");
+    assert_eq!(gg.pack.search.nexus_game.as_deref(), Some("guiltygearstrive"));
+    assert_eq!(gg.pack.search.gamebanana_game_id, Some(11534));
+}

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, bytes, type Broken, type Health, type ModRow, type ProfileView, type Summary, type SyncResult, type VersionRow } from "./api";
-  import { run, toast, openLink, contextMenu, copyText, openImages, blockedByGame, type Progress } from "./state.svelte";
+  import { run, toast, openLink, contextMenu, copyText, openImages, blockedByGame, actionFor, nexusPages, fetchFromNexus, isBusy, type Progress } from "./state.svelte";
   import ProgressBar from "./ProgressBar.svelte";
   import Modal from "./Modal.svelte";
   import Icon from "./Icon.svelte";
@@ -44,6 +44,15 @@
   const page = (m: ModRow) => summaries[m.id]?.web_url || m.web_url;
   const problem = (m: ModRow) => m.enabled && !m.downloaded;
   const failedIds = $derived(new Set(lastSync?.outcomes.filter((o) => o.kind === "failed" || o.kind === "waiting").map((o) => o.id) ?? []));
+  // Nexus files a free account must start from the website, for mods still
+  // switched on and not downloaded.
+  const fromNexus = $derived(
+    nexusPages(
+      lastSync?.outcomes
+        .filter((o) => o.kind === "failed" && view.mods.some((m) => m.id === o.id && m.enabled && !m.downloaded))
+        .map((o) => o.detail) ?? [],
+    ),
+  );
 
   const counts = $derived({
     all: view.mods.length,
@@ -297,7 +306,13 @@
             <b>{view.missing} mod{view.missing === 1 ? " is" : "s are"} in the profile but not downloaded yet</b>
             <span class="muted">. {view.missing === 1 ? "It isn't" : "They aren't"} installed or playable until then.</span>
           </span>
-          <button class="primary small" onclick={ondownload}>Download now</button>
+          {#if fromNexus.length}
+            <button class="primary small" onclick={() => fetchFromNexus(view.game, view.name, fromNexus)}
+              disabled={isBusy("nexus-fetch")} title="Nexus wants free accounts to start each download on its website">
+              <Icon name="external" size={16} />Get {fromNexus.length} from Nexus
+            </button>
+          {/if}
+          <button class:primary={!fromNexus.length} class="small" onclick={ondownload}>Download now</button>
         {/if}
       </div>
     {/if}
@@ -464,7 +479,9 @@
       {#if s?.summary}<p class="small muted">{s.summary}</p>{/if}
 
       {#if current.enabled && !current.downloaded && !downloading && !current.manual}
+        {@const fix = failedIds.has(current.id) ? actionFor(lastSync?.outcomes.find((o) => o.id === current!.id)?.detail ?? "") : undefined}
         <div class="notice small col">
+          {#if fix}<button class="small primary" onclick={fix.run}><Icon name="external" size={16} />{fix.label}</button>{/if}
           <span>
             {failedIds.has(current.id) ? "This mod could not be downloaded" : "This mod is not downloaded yet"}{#if failedIds.has(current.id)}:
               <span class="muted">{lastSync?.outcomes.find((o) => o.id === current!.id)?.detail}</span>{/if}

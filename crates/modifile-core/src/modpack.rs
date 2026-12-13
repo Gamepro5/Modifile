@@ -89,6 +89,16 @@ pub enum PackEntry {
         name: String,
         version: String,
     },
+    /// A Nexus Mods file, as a collection names it. Optional ones are the
+    /// collection author's suggestions, added switched off.
+    Nexus {
+        domain: String,
+        mod_id: u64,
+        file_id: u64,
+        optional: bool,
+        /// How the file reads in a list: its name and version.
+        label: String,
+    },
     /// A file with its own download URLs and hashes, as `.mrpack` publishes.
     Download {
         /// Destination inside the game directory, e.g. `mods/sodium.jar`.
@@ -125,6 +135,42 @@ pub struct PackPlan {
     pub entries: Vec<PackEntry>,
     /// Directory inside the archive holding the pack's own game files.
     pub overrides: Vec<String>,
+    /// A Nexus collection's revision number, which is how a newer one is
+    /// recognised.
+    pub revision: Option<u32>,
+}
+
+/// A Nexus collection as a plan. The game comes from the game pack that
+/// claims the collection's Nexus domain.
+pub fn nexus_plan(collection: &crate::source::nexus::Collection, game: &str) -> PackPlan {
+    PackPlan {
+        format_name: "Nexus Mods collection".to_string(),
+        game: game.to_string(),
+        name: if collection.name.trim().is_empty() { collection.slug.clone() } else { collection.name.clone() },
+        version: format!("revision {}", collection.revision),
+        author: collection.author.clone(),
+        summary: collection.summary.clone(),
+        game_version: None,
+        loader: None,
+        loader_version: None,
+        entries: collection
+            .mods
+            .iter()
+            .map(|m| PackEntry::Nexus {
+                domain: collection.domain.clone(),
+                mod_id: m.mod_id,
+                file_id: m.file_id,
+                optional: m.optional,
+                label: match (m.name.trim(), m.version.trim()) {
+                    ("", v) => v.to_string(),
+                    (n, v) if v.is_empty() || n.contains(v) => n.to_string(),
+                    (n, v) => format!("{n} {v}"),
+                },
+            })
+            .collect(),
+        overrides: Vec::new(),
+        revision: Some(collection.revision),
+    }
 }
 
 impl PackPlan {
@@ -304,6 +350,7 @@ impl CurseForgeManifest {
                 })
                 .collect(),
             overrides: vec![self.overrides.clone()],
+            revision: None,
         }
     }
 }
@@ -469,6 +516,7 @@ impl ModrinthIndex {
                 "client-overrides".to_string(),
                 "server-overrides".to_string(),
             ],
+            revision: None,
         })
     }
 }
@@ -555,6 +603,7 @@ impl ThunderstoreManifest {
             // sit at the archive root and are installed by the game pack's
             // ordinary rules, like any other package's.
             overrides: Vec::new(),
+            revision: None,
         })
     }
 }

@@ -243,11 +243,19 @@ impl Bundle {
                     // instead of searching the project by name and hoping the
                     // build is among its newest fifty.
                     file: entry.file.clone().or_else(|| {
-                        (entry.id.kind == crate::source::SourceKind::CurseForge)
-                            .then(|| lock.get(&entry.id))
-                            .flatten()
-                            .and_then(|l| curseforge_file_id(&l.url))
-                            .map(|id| id.to_string())
+                        let locked = lock.get(&entry.id)?;
+                        match entry.id.kind {
+                            crate::source::SourceKind::CurseForge => {
+                                curseforge_file_id(&locked.url).map(|id| id.to_string())
+                            }
+                            // Nexus files are told apart by id, not by name:
+                            // one mod often has several main files.
+                            crate::source::SourceKind::Nexus => {
+                                crate::source::nexus::parse_placeholder(&locked.url)
+                                    .map(|(_, _, file)| file.to_string())
+                            }
+                            _ => None,
+                        }
                     }),
                     prerelease: entry.prerelease,
                 })
