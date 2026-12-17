@@ -328,10 +328,10 @@ impl Engine {
         profile.save(&self.paths.profile_file(&profile.id()))
     }
 
-    /// Play used to deploy a Minecraft profile into its instance folder
-    /// through the game's shared manifest. That folder is now the profile's
-    /// own; take the old deployment out first, so its files are not mistaken
-    /// for somebody else's and refused.
+    /// Play deploys a profile into its instance folder under a Play record.
+    /// When that folder becomes the profile's own, take the Play deployment
+    /// out first, so its files are not mistaken for somebody else's and
+    /// refused.
     fn release_old_play_instance(
         &self,
         pack: &CompiledPack,
@@ -340,15 +340,18 @@ impl Engine {
         dir: &Path,
         options: DeployOptions,
     ) -> Result<()> {
-        let Some(manifest) = self.manifest(pack.id(), &target.id)? else {
+        // Reading the game folder's record moves an old Play record out of it
+        // first, so the one place to look is the profile's own Play record.
+        self.manifest(pack.id(), &target.id)?;
+        let Some(record) = Manifest::load(&self.paths.play_manifest_file(id, &target.id))? else {
             return Ok(());
         };
-        let here = manifest
+        let here = record
             .instance
             .as_deref()
             .is_some_and(|inst| same_path(inst, dir));
-        if here && manifest.profile == id.name {
-            self.undeploy(pack.id(), &target.id, options)?;
+        if here {
+            self.undeploy_play(pack, id, target, options)?;
         }
         Ok(())
     }

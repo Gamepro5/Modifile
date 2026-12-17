@@ -1336,25 +1336,23 @@ impl App {
                 ));
                 continue;
             };
-            let planned = if instanced {
-                engine.plan_instanced(pack, &profile, &lock, &row.target, root)
-            } else {
-                engine.plan(pack, &profile, &lock, &row.target, root)
+            let options = modifile_core::engine::DeployOptions {
+                force,
+                assume_stopped: self.assume_stopped,
             };
-            match planned
-                .and_then(|plan| {
-                    let report = engine.deploy(
-                        pack,
-                        &row.target,
-                        &plan,
-                        &profile.id(),
-                        modifile_core::engine::DeployOptions {
-                            force,
-                            assume_stopped: self.assume_stopped,
-                        },
-                    )?;
-                    Ok((plan, report))
-                }) {
+            // Play keeps its own record, so it never takes back what Activate
+            // put in the game folder.
+            let outcome = if instanced {
+                engine.deploy_play(pack, &profile, &lock, &row.target, root, options)
+            } else {
+                engine
+                    .plan(pack, &profile, &lock, &row.target, root)
+                    .and_then(|plan| {
+                        let report = engine.deploy(pack, &row.target, &plan, &profile.id(), options)?;
+                        Ok((plan, report))
+                    })
+            };
+            match outcome {
                 Ok((plan, report)) => {
                     deployed = true;
                     // The quiet failure: everything installs and the game reads
