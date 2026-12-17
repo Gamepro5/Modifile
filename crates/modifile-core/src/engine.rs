@@ -1525,6 +1525,14 @@ impl Engine {
         let Some(mut manifest) = Manifest::load(&path)? else {
             return Ok(None);
         };
+        if manifest.instance.is_some() {
+            // Written by Play before Play kept a record of its own. It is a
+            // record of the instance, not of the game folder, so it moves to
+            // where Play keeps its records now, and the game folder is left
+            // with no activated profile — which is what it actually has.
+            self.move_to_play_record(manifest, &path)?;
+            return Ok(None);
+        }
         if !manifest.root.exists() {
             let now = self.pack(game).and_then(|pack| {
                 let t = pack.target(target)?;
@@ -1697,14 +1705,35 @@ impl Engine {
             restored += state::restore(&saved, live)?.files;
         }
 
-        // 3. Another manager's injector beside the executable. Every other
+        let (manifest, mut report) = self.place(pack, plan, previous.as_ref(), profile_name, options)?;
+        report.captured = captured;
+        report.restored = restored;
+        report.adopted = adopted;
+
+        manifest.save(&self.paths.manifest_file(&plan.game, &plan.target))?;
+        Ok(report)
+    }
+
+    /// Replace `previous` with `plan` on disk, moving another manager's
+    /// injector out of the way first. Returns the record to keep; saving it
+    /// is the caller's, because Activate and Play keep theirs in different
+    /// places.
+    fn place(
+        &self,
+        pack: &CompiledPack,
+        plan: &Plan,
+        previous: Option<&Manifest>,
+        profile_name: &str,
+        options: DeployOptions,
+    ) -> Result<(Manifest, DeployReport)> {
+        // Another manager's injector beside the executable. Every other
         // file we did not place is left alone and reported, but this one
         // cannot be: Doorstop is what reads Play's arguments, and an older
         // build ignores them (v3 knows `--doorstop-target`, not v4's
         // `--doorstop-target-assembly`), so the game starts with no mods at
         // all and nothing says why. That is what Thunderstore Mod Manager's
         // 2022 doorstop did to R.E.P.O. It is set aside, never deleted.
-        let in_the_way = self.injectors_in_the_way(pack, plan, previous.as_ref());
+        let in_the_way = self.injectors_in_the_way(pack, plan, previous);
         let set_aside_to = if in_the_way.is_empty() {
             None
         } else {
@@ -1715,7 +1744,7 @@ impl Engine {
 
         let applied = deploy::apply(
             plan,
-            previous.as_ref(),
+            previous,
             self.store.root(),
             profile_name,
             options.force,
@@ -1742,12 +1771,141 @@ impl Engine {
         }
         report.injector_set_aside = in_the_way;
         report.set_aside_to = set_aside_to;
-        report.captured = captured;
-        report.restored = restored;
-        report.adopted = adopted;
+        Ok((manifest, report))
+    }
 
-        manifest.save(&self.paths.manifest_file(&plan.game, &plan.target))?;
+    /// Install what Play needs: the profile's instance, plus the loader's
+    /// injector beside the executable when the game folder lacks it.
+    ///
+    /// Recorded in the profile's own Play record, never in the game folder's.
+    /// What an activated profile put in the game folder belongs to that
+    /// activation, so Play neither removes it nor claims it: the injector an
+    /// activated BepInEx already has is the one Play starts through, and the
+    /// game folder stays exactly as Activate left it for a launch from Steam.
+    pub fn deploy_play(
+        &self,
+        pack: &CompiledPack,
+        profile: &Profile,
+        lock: &Lock,
+        target: &Target,
+        root: &Path,
+        options: DeployOptions,
+    ) -> Result<(Plan, DeployReport)> {
+        let id = profile.id();
+        if !root.is_dir() {
+            return Err(Error::RootMissing {
+                target: target.name.clone(),
+                path: root.display().to_string(),
+            });
+        }
+        Self::require_closed(pack, target, root, options)?;
+
+        // Read first: this is also what moves an old Play record out of the
+        // game folder's slot, so it is not mistaken for an activation below.
+        let activation = self.manifest(pack.id(), &target.id)?.filter(|m| m.active);
+        let activated: std::collections::BTreeSet<PathBuf> = activation
+            .iter()
+            .flat_map(|m| m.files.iter())
+            .filter(|f| f.base == deploy::Base::Game)
+            .map(|f| f.rel.clone())
+            .collect();
+
+        let mut plan = self.plan_instanced(pack, profile, lock, target, root)?;
+        plan.files
+            .retain(|f| f.base != deploy::Base::Game || !activated.contains(&f.rel));
+
+        let path = self.paths.play_manifest_file(&id, &target.id);
+        let mut previous = Manifest::load(&path)?;
+        if let Some(m) = previous.as_mut() {
+            if m.root != plan.root && !m.root.exists() {
+                m.rebase(&plan.root);
+            }
+            if let (Some(old), Some(new)) = (m.instance.as_deref(), plan.instance.as_deref()) {
+                if old != new && !old.exists() {
+                    m.rebase_instance(new);
+                }
+            }
+            // Taken over by an activation since: removing it now would take
+            // it out from under the game folder's profile.
+            m.files
+                .retain(|f| f.base != deploy::Base::Game || !activated.contains(&f.rel));
+        }
+
+        let (manifest, report) = self.place(pack, &plan, previous.as_ref(), &id.name, options)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).ctx(format!("creating {}", parent.display()))?;
+        }
+        manifest.save(&path)?;
+        Ok((plan, report))
+    }
+
+    /// Take out what Play installed for this profile, and put back anything
+    /// it moved aside. The game folder's activation is not touched.
+    pub fn undeploy_play(
+        &self,
+        pack: &CompiledPack,
+        id: &crate::profile::ProfileId,
+        target: &Target,
+        options: DeployOptions,
+    ) -> Result<DeployReport> {
+        let path = self.paths.play_manifest_file(id, &target.id);
+        let Some(manifest) = Manifest::load(&path)? else {
+            return Ok(DeployReport::default());
+        };
+        Self::require_closed(pack, target, &manifest.root, options)?;
+        let mut report = DeployReport::default();
+        report.removed = deploy::revert(&manifest, &mut report, options.force)?;
+        let still_aside = Self::put_back(&manifest, &mut report);
+        if report.skipped.is_empty() {
+            std::fs::remove_file(&path).ok();
+        } else {
+            let remaining: Vec<PathBuf> = report.skipped.iter().map(|(rel, _)| rel.clone()).collect();
+            let mut pruned = manifest.clone();
+            pruned.files.retain(|f| remaining.contains(&f.rel));
+            pruned.set_aside = still_aside;
+            pruned.active = false;
+            pruned.save(&path)?;
+        }
         Ok(report)
+    }
+
+    /// Move a Play record that was written into the game folder's slot to
+    /// where Play keeps its records, merging with one already there.
+    fn move_to_play_record(&self, legacy: Manifest, slot: &Path) -> Result<()> {
+        let id = crate::profile::ProfileId::new(&legacy.game, legacy.profile.clone());
+        let path = self.paths.play_manifest_file(&id, &legacy.target);
+        let record = match Manifest::load(&path)? {
+            // A newer record wins where both list a file; the old one only
+            // adds what the newer one does not know about.
+            Some(mut newer) => {
+                for file in legacy.files {
+                    if !newer.files.iter().any(|f| f.base == file.base && f.rel == file.rel) {
+                        newer.files.push(file);
+                    }
+                }
+                for aside in legacy.set_aside {
+                    if !newer.set_aside.contains(&aside) {
+                        newer.set_aside.push(aside);
+                    }
+                }
+                for dir in legacy.created_dirs {
+                    if !newer.created_dirs.contains(&dir) {
+                        newer.created_dirs.push(dir);
+                    }
+                }
+                newer
+                    .created_dirs
+                    .sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+                newer
+            }
+            None => legacy,
+        };
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).ctx(format!("creating {}", parent.display()))?;
+        }
+        record.save(&path)?;
+        std::fs::remove_file(slot).ctx(format!("removing {}", slot.display()))?;
+        Ok(())
     }
 
     /// Another manager's loader files that activating this profile would have
@@ -2841,8 +2999,13 @@ impl Engine {
         if let Ok(entries) = std::fs::read_dir(self.paths.state.join(game)) {
             for entry in entries.flatten() {
                 if let Ok(Some(manifest)) = Manifest::load(&entry.path()) {
-                    // A deactivated manifest only remembers leftovers.
-                    if manifest.active && !out.contains(&manifest.profile) {
+                    // A deactivated manifest only remembers leftovers, and an
+                    // old Play record (one with an instance) is not the game
+                    // folder's at all.
+                    if manifest.active
+                        && manifest.instance.is_none()
+                        && !out.contains(&manifest.profile)
+                    {
                         out.push(manifest.profile);
                     }
                 }
@@ -3084,15 +3247,15 @@ impl Engine {
             return Ok(method);
         }
 
-        let manifest = self.manifest(pack.id(), &target.id)?;
-        let deployed = manifest
-            .as_ref()
-            .filter(|m| m.active && m.profile == profile.name)
-            .is_some();
+        // Play starts the game from the profile's instance, so what matters is
+        // that the instance is installed — not what is activated in the game
+        // folder, which Play leaves to Activate.
+        let deployed = Manifest::load(&self.paths.play_manifest_file(&profile.id(), &target.id))?
+            .is_some_and(|m| m.active);
         if !deployed {
             return Err(Error::other(format!(
-                "`{}` has not been set up for {} yet, so starting the game would start \
-                 it unmodded. Activate it first.",
+                "`{}`'s own folder for {} has not been installed yet, so starting the game \
+                 would start it unmodded. Press Play in Modifile, which installs it first.",
                 profile.name, target.name
             )));
         }
@@ -5644,8 +5807,9 @@ mod tests {
         );
 
         let options = DeployOptions { force: false, assume_stopped: true };
-        let plan = engine.plan_instanced(&pack, &profile, &lock, &target, &root).expect("plan");
-        let report = engine.deploy(&pack, &target, &plan, &profile.id(), options).expect("deploy");
+        let (_, report) = engine
+            .deploy_play(&pack, &profile, &lock, &target, &root, options)
+            .expect("play");
 
         assert_eq!(std::fs::read_to_string(root.join("winhttp.dll")).unwrap(), "doorstop v4");
         assert_eq!(report.injector_set_aside, vec![PathBuf::from("winhttp.dll")]);
@@ -5661,25 +5825,29 @@ mod tests {
             "someone's own"
         );
 
-        // Re-activating the same profile sets nothing else aside and keeps
+        // Playing the same profile again sets nothing else aside and keeps
         // the record of what is out.
-        let plan = engine.plan_instanced(&pack, &profile, &lock, &target, &root).expect("plan");
-        let again = engine.deploy(&pack, &target, &plan, &profile.id(), options).expect("redeploy");
+        let (_, again) = engine
+            .deploy_play(&pack, &profile, &lock, &target, &root, options)
+            .expect("play again");
         assert!(again.injector_set_aside.is_empty());
 
-        // Deactivate puts it back where it was, and the copy is gone.
-        let report = engine.undeploy("repo", "client", options).expect("undeploy");
+        // Taking Play's install out puts it back where it was, and the copy
+        // is gone.
+        let report = engine.undeploy_play(&pack, &profile.id(), &target, options).expect("undeploy");
         assert_eq!(report.put_back, vec![PathBuf::from("winhttp.dll")]);
         assert_eq!(std::fs::read_to_string(root.join("winhttp.dll")).unwrap(), "doorstop v3");
         assert!(!kept.exists(), "moved back, not copied");
 
         // Something put in its place meanwhile wins: nothing is overwritten,
         // and the original stays aside, reported.
-        engine.deploy(&pack, &target, &plan, &profile.id(), options).expect("deploy again");
+        engine
+            .deploy_play(&pack, &profile, &lock, &target, &root, options)
+            .expect("play once more");
         crate::store::set_readonly(&root.join("winhttp.dll"), false);
         std::fs::remove_file(root.join("winhttp.dll")).expect("unlink ours");
         std::fs::write(root.join("winhttp.dll"), "someone reinstalled it").expect("newer");
-        let report = engine.undeploy("repo", "client", options).expect("undeploy");
+        let report = engine.undeploy_play(&pack, &profile.id(), &target, options).expect("undeploy");
         assert_eq!(
             std::fs::read_to_string(root.join("winhttp.dll")).unwrap(),
             "someone reinstalled it",
@@ -5947,6 +6115,204 @@ mod tests {
         let err = engine.delete_profile(&raiding).unwrap_err().to_string();
         assert!(err.contains("Deactivate"), "{err}");
         assert!(paths.profile_file(&raiding).exists(), "profile survived");
+        std::fs::remove_dir_all(&paths.home).ok();
+    }
+
+    /// A R.E.P.O. profile `main` with a doorstop injector and one plugin, in
+    /// the store, and an empty game folder for it.
+    fn repo_profile_with_plugin(engine: &Engine, paths: &Paths) -> (Profile, Lock, PathBuf) {
+        let staging = paths.home.join("staging");
+        std::fs::create_dir_all(&staging).expect("staging");
+        let mut profile = Profile::new("main", "repo");
+        let mut lock = Lock { profile: "main".to_string(), generated_ms: 0, mods: Vec::new() };
+        for (n, (file, body)) in [("winhttp.dll", "doorstop v4"), ("Plugin.dll", "a plugin")].iter().enumerate() {
+            let sha = ["c", "d"][n].repeat(64);
+            let src = staging.join(file);
+            std::fs::write(&src, body).expect("write");
+            engine.store.insert(&sha, &src, file, false).expect("store insert");
+            let id = ModId::project(crate::source::SourceKind::Local, format!("m{n}"));
+            profile.add(crate::profile::ModEntry::new(id.clone()));
+            lock.mods.push(crate::profile::LockEntry {
+                id,
+                version: "1.0".to_string(),
+                asset: file.to_string(),
+                url: String::new(),
+                sha256: sha,
+                size: body.len() as u64,
+                published_at: String::new(),
+                upstream: None,
+                trust: crate::trust::TrustReport {
+                    level: crate::TrustLevel::Unchecked,
+                    license: None,
+                    attested: false,
+                    readable_files: 0,
+                    data_files: 0,
+                    executable_files: 1,
+                    notes: Vec::new(),
+                },
+            });
+        }
+        let root = paths.home.join("REPO");
+        std::fs::create_dir_all(&root).expect("game dir");
+        (profile, lock, root)
+    }
+
+    /// Play keeps its own record and never takes back what Activate put in
+    /// the game folder.
+    ///
+    /// The regression this pins: Play deployed the instance through the game
+    /// folder's record, so starting a profile from Play removed the plugins
+    /// Activate had installed, while the record still said the profile was
+    /// activated. Modifile showed it activated and a launch from Steam ran
+    /// vanilla.
+    #[test]
+    fn play_leaves_what_activate_put_in_the_game_folder() {
+        let paths = scratch("play-keeps-activation");
+        let engine = Engine::open(paths.clone(), None).expect("engine");
+        let pack = bundled("repo.toml");
+        let target = pack.target("client").expect("client target").clone();
+        let (profile, lock, root) = repo_profile_with_plugin(&engine, &paths);
+        let options = DeployOptions { force: false, assume_stopped: true };
+
+        let plan = engine.plan(&pack, &profile, &lock, &target, &root).expect("plan");
+        let plugin = plan
+            .files
+            .iter()
+            .find(|f| f.rel.ends_with("Plugin.dll"))
+            .expect("plugin planned")
+            .rel
+            .clone();
+        engine.deploy(&pack, &target, &plan, &profile.id(), options).expect("activate");
+        let in_game = root.join(&plugin);
+        assert!(in_game.is_file(), "Activate installs into the game folder");
+
+        for round in 0..2 {
+            let (played, _) = engine
+                .deploy_play(&pack, &profile, &lock, &target, &root, options)
+                .expect("play");
+            let instance = played.instance.clone().expect("Play is instanced");
+            assert!(instance.join(&plugin).is_file(), "Play installs the instance (round {round})");
+            assert!(in_game.is_file(), "Play took the activated plugin out of the game folder (round {round})");
+            assert_eq!(std::fs::read_to_string(root.join("winhttp.dll")).unwrap(), "doorstop v4");
+
+            let slot = engine.manifest("repo", "client").unwrap().expect("activation kept");
+            assert!(slot.active && slot.profile == "main" && slot.instance.is_none());
+            assert!(slot.files.iter().any(|f| f.rel == plugin), "activation record lost the plugin");
+            assert_eq!(engine.active_profiles("repo"), vec!["main".to_string()]);
+
+            // The injector is the activation's; Play does not claim it.
+            let record = Manifest::load(&paths.play_manifest_file(&profile.id(), "client"))
+                .unwrap()
+                .expect("play record");
+            assert!(
+                record.files.iter().all(|f| f.base == deploy::Base::Instance),
+                "{:?}",
+                record.files
+            );
+        }
+
+        // Deactivate empties the game folder and leaves the instance.
+        let instance = engine.instance_for(&pack, &profile).expect("instance");
+        engine.undeploy("repo", "client", options).expect("deactivate");
+        assert!(!in_game.exists());
+        assert!(!root.join("winhttp.dll").exists());
+        assert!(instance.join(&plugin).is_file());
+        std::fs::remove_dir_all(&paths.home).ok();
+    }
+
+    /// Play on its own installs the instance and the injector it needs, and
+    /// does not make the profile count as activated. Activating afterwards
+    /// takes the injector over, and a later Play leaves it with Activate.
+    #[test]
+    fn play_alone_is_not_an_activation() {
+        let paths = scratch("play-alone");
+        let engine = Engine::open(paths.clone(), None).expect("engine");
+        let pack = bundled("repo.toml");
+        let target = pack.target("client").expect("client target").clone();
+        let (profile, lock, root) = repo_profile_with_plugin(&engine, &paths);
+        let options = DeployOptions { force: false, assume_stopped: true };
+
+        let (played, _) = engine
+            .deploy_play(&pack, &profile, &lock, &target, &root, options)
+            .expect("play");
+        let plugin = played
+            .files
+            .iter()
+            .find(|f| f.rel.ends_with("Plugin.dll"))
+            .expect("plugin planned")
+            .rel
+            .clone();
+        let instance = played.instance.clone().expect("instanced");
+        assert!(instance.join(&plugin).is_file());
+        assert_eq!(std::fs::read_to_string(root.join("winhttp.dll")).unwrap(), "doorstop v4");
+        assert!(!root.join(&plugin).exists(), "Play put a plugin in the game folder");
+        assert!(engine.manifest("repo", "client").unwrap().is_none());
+        assert!(engine.active_profiles("repo").is_empty(), "Play alone is not an activation");
+
+        let plan = engine.plan(&pack, &profile, &lock, &target, &root).expect("plan");
+        let report = engine.deploy(&pack, &target, &plan, &profile.id(), options).expect("activate");
+        assert!(report.injector_set_aside.is_empty(), "Play's own injector is not a stranger's");
+        assert!(root.join(&plugin).is_file());
+
+        engine
+            .deploy_play(&pack, &profile, &lock, &target, &root, options)
+            .expect("play again");
+        assert!(root.join(&plugin).is_file(), "Play undid the activation");
+        assert_eq!(std::fs::read_to_string(root.join("winhttp.dll")).unwrap(), "doorstop v4");
+        assert_eq!(engine.active_profiles("repo"), vec!["main".to_string()]);
+
+        // Taking Play's install out leaves the activation alone.
+        engine.undeploy_play(&pack, &profile.id(), &target, options).expect("undeploy play");
+        assert!(!instance.join(&plugin).exists());
+        assert!(root.join(&plugin).is_file());
+        assert!(root.join("winhttp.dll").is_file());
+        std::fs::remove_dir_all(&paths.home).ok();
+    }
+
+    /// A Play record written into the game folder's slot by an older build
+    /// moves to where Play keeps its records, and stops reading as an
+    /// activation.
+    #[test]
+    fn an_old_play_record_leaves_the_game_folders_slot() {
+        let paths = scratch("legacy-play-record");
+        let engine = Engine::open(paths.clone(), None).expect("engine");
+        let main = id("repo", "main");
+        let instance = paths.instance_dir(&main);
+        let root = paths.home.join("REPO");
+        std::fs::create_dir_all(&root).expect("game dir");
+        let slot = paths.manifest_file("repo", "client");
+        std::fs::create_dir_all(slot.parent().expect("parent")).expect("state dir");
+        Manifest {
+            game: "repo".into(),
+            target: "client".into(),
+            profile: "main".into(),
+            root: root.clone(),
+            instance: Some(instance.clone()),
+            mode: None,
+            deployed_ms: 0,
+            active: true,
+            files: vec![crate::deploy::ManifestFile {
+                rel: PathBuf::from("BepInEx/plugins/Plugin.dll"),
+                base: crate::deploy::Base::Instance,
+                store_sha: "x".into(),
+                size: 1,
+                mtime_ms: 0,
+                mod_id: "m".into(),
+            }],
+            created_dirs: Vec::new(),
+            set_aside: Vec::new(),
+        }
+        .save(&slot)
+        .expect("save manifest");
+
+        assert!(engine.active_profiles("repo").is_empty(), "a Play record is not an activation");
+        assert!(engine.manifest("repo", "client").unwrap().is_none());
+        assert!(!slot.exists(), "the old record still sits in the game folder's slot");
+        let moved = Manifest::load(&paths.play_manifest_file(&main, "client"))
+            .unwrap()
+            .expect("moved to the Play record");
+        assert_eq!(moved.instance, Some(instance));
+        assert_eq!(moved.files.len(), 1);
         std::fs::remove_dir_all(&paths.home).ok();
     }
 }

@@ -1809,14 +1809,12 @@ async fn play(app: AppHandle, state: State<'_, App>, game: String, name: String)
         .clone()
         .or(site.dir.clone())
         .ok_or("the game folder was not found")?;
-    // A doorstop game plays from an instance through the shared manifest.
+    // A doorstop game plays from an instance, under a record of its own, so
+    // whatever is activated in the game folder stays as it is.
     if !site.is_own() && pack.instancing().is_some() {
         let lock = Lock::load(&state.paths.lock_file(&profile.id())).map_err(err)?;
-        let plan = engine
-            .plan_instanced(pack, &profile, &lock, &site.target, &root)
-            .map_err(err)?;
         engine
-            .deploy(pack, &site.target, &plan, &profile.id(), DeployOptions::default())
+            .deploy_play(pack, &profile, &lock, &site.target, &root, DeployOptions::default())
             .map_err(err)?;
     }
     let method = engine.play(pack, &profile, &site.target, &root).map_err(err)?;

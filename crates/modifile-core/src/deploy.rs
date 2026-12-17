@@ -220,6 +220,20 @@ impl Manifest {
         }
     }
 
+    /// Point this record at the profile's instance in its new place, after the
+    /// instance directory moved with a profile rename. Same reasoning as
+    /// [`Self::rebase`], for the files recorded against the instance.
+    pub fn rebase_instance(&mut self, new_instance: &Path) {
+        let Some(old) = self.instance.replace(new_instance.to_path_buf()) else {
+            return;
+        };
+        for dir in &mut self.created_dirs {
+            if let Ok(rel) = dir.strip_prefix(&old) {
+                *dir = new_instance.join(rel);
+            }
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Option<Self>> {
         if !path.exists() {
             return Ok(None);

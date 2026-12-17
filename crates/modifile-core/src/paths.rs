@@ -91,10 +91,26 @@ impl Paths {
             .join(format!("{}.instance", id.name))
     }
 
-    /// Deployment manifest for one (game, target) pair. Deploying a different
-    /// profile to the same target replaces this file.
+    /// Deployment manifest for one (game, target) pair: what Activate put in
+    /// the game folder. Deploying a different profile to the same target
+    /// replaces this file. Play never writes it; see [`Self::play_manifest_file`].
     pub fn manifest_file(&self, game: &str, target: &str) -> PathBuf {
         self.state.join(game).join(format!("{target}.manifest.json"))
+    }
+
+    /// What Play put in a profile's instance for one target, and the loader's
+    /// injector beside the executable when Play was the one that placed it.
+    ///
+    /// Kept apart from the game folder's record on purpose. Play used to write
+    /// that record too, so starting a profile from Play took back everything
+    /// Activate had put in the game folder while the record still said the
+    /// profile was activated, and a launch from Steam ran vanilla.
+    ///
+    /// Beside the profile's own-folder records, so renaming or deleting the
+    /// profile carries this along with them.
+    pub fn play_manifest_file(&self, id: &crate::profile::ProfileId, target: &str) -> PathBuf {
+        self.own_manifest_file(id, target)
+            .with_file_name(format!("{target}.play.json"))
     }
 
     /// Deployment manifest for a profile's own folder on one target.

@@ -938,14 +938,15 @@ fn cmd_play(
         })?;
 
     // Play installs into the profile's own tree, which is not where Activate
-    // puts things, so this runs whether or not the profile is activated.
+    // puts things, so this runs whether or not the profile is activated, and
+    // leaves whatever is activated in the game folder alone.
     let lock = modifile_core::profile::Lock::load(&engine.paths.lock_file(&profile.id()))?;
-    let plan = engine.plan_instanced(pack, &profile, &lock, &chosen, &root)?;
-    let report = engine.deploy(
+    let (_, report) = engine.deploy_play(
         pack,
+        &profile,
+        &lock,
         &chosen,
-        &plan,
-        &profile.id(),
+        &root,
         modifile_core::engine::DeployOptions::default(),
     )?;
     if report.linked > 0 {
