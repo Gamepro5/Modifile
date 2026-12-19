@@ -32,6 +32,20 @@ macos_assets = ["bepinex_macos_x64_*.zip", "bepinex_unix_x64_*.zip"]
 # never offered and a Steam launch ran vanilla.
 markers = ["BepInEx/core/BepInEx.dll"]
 
+# BepInEx writes this on first start with its log console off, and the console
+# is how you can see BepInEx running at all (Thunderstore's BepInExPack ships it
+# on). Written only when the file is not there yet, so turning the console off
+# in Settings files stays off. BepInEx fills in the rest of the file itself.
+[loaders.defaults]
+"BepInEx/config/BepInEx.cfg" = """
+[Logging.Console]
+
+## Enables showing a console for log output.
+# Setting type: Boolean
+# Default value: false
+Enabled = true
+"""
+
 # R.E.P.O. can be pointed at a mod folder that is not its own, so Play gives
 # each profile a real instance: the game directory is never modified, and
 # quitting — or crashing, or losing power — leaves nothing to undo.

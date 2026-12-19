@@ -1762,6 +1762,13 @@ impl Engine {
             }
         }
         let (mut manifest, mut report) = applied?;
+        // The loader's settings with their defaults, where it has none yet:
+        // in the instance Play starts from, and in the game folder.
+        if let Some(target) = pack.target(&plan.target) {
+            for root in plan.instance.iter().chain(std::iter::once(&plan.root)) {
+                seed_loader_defaults(pack, target, root);
+            }
+        }
         // Written down so deactivate can put them back.
         if let Some(backup) = &set_aside_to {
             manifest.set_aside.extend(in_the_way.iter().map(|rel| deploy::SetAsideFile {
@@ -4875,6 +4882,19 @@ impl Engine {
                     plant_injector(pack, dir, root, rules)?;
                 }
 
+                // Its settings with their defaults, for the client this is.
+                if let Some(target) = self
+                    .targets(pack, profile)
+                    .into_iter()
+                    .find(|(_, r)| r.as_deref() == Some(root))
+                    .map(|(t, _)| t)
+                {
+                    seed_loader_defaults(pack, &target, root);
+                    if let Some(dir) = &instance {
+                        seed_loader_defaults(pack, &target, dir);
+                    }
+                }
+
                 Ok(format!(
                     "{} for {} ({written} files{})",
                     release.tag,
@@ -5226,6 +5246,50 @@ fn under_any(rel: &str, prefixes: &[String]) -> bool {
 /// executable; with Play's arguments, everything it then loads comes from the
 /// instance. Started from Steam or a shortcut, it loads the game folder's own
 /// BepInEx instead.
+/// Write the loader's default files that are not there yet, wherever the
+/// loader is installed under `root`. BepInEx writes its settings file on
+/// first start with its console off, and the console is how most people see
+/// BepInEx is running at all, so a fresh install gets one with it on.
+///
+/// Only for a client (a dedicated server runs in a console of its own), only
+/// where the loader really is, and never over a file that exists: once the
+/// loader has written it, or someone has changed it, it stays as it is.
+/// Best effort: a default that could not be written is no reason to fail
+/// activating or starting the game.
+pub(crate) fn seed_loader_defaults(pack: &CompiledPack, target: &Target, root: &Path) -> usize {
+    if target.kind != crate::pack::TargetKind::Client {
+        return 0;
+    }
+    let mut written = 0;
+    for def in pack
+        .pack
+        .loaders
+        .iter()
+        .filter(|d| !d.defaults.is_empty() && d.applies_to(&target.id))
+    {
+        let base = def.install_dir(root);
+        if !crate::loader::markers_present(&base, &def.markers) {
+            continue;
+        }
+        for (rel, text) in &def.defaults {
+            // A pack is data from strangers: nothing outside the loader's folder.
+            let Ok(path) = crate::foreign::safe_join(&base, rel) else { continue };
+            if std::fs::symlink_metadata(&path).is_ok() {
+                continue;
+            }
+            if let Some(parent) = path.parent() {
+                if std::fs::create_dir_all(parent).is_err() {
+                    continue;
+                }
+            }
+            if crate::paths::write_atomic(&path, text.as_bytes()).is_ok() {
+                written += 1;
+            }
+        }
+    }
+    written
+}
+
 fn plant_injector(
     pack: &CompiledPack,
     instance: &Path,
@@ -5252,7 +5316,15 @@ fn plant_injector(
         let dest = game_root.join(name);
         // Already there and identical: leave it, so a second install does not
         // churn a file the game may have open.
-        if std::fs::copy(&path, &dest).is_ok() {
+        if crate::deploy::same_contents(&path, &dest) {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        // Something else is there: replace it, never copy into it. What
+        // Activate placed there is a read-only hard link to the store, so a
+        // copy over it failed with "Access is denied", and over one that had
+        // lost its read-only flag it would have rewritten the store's copy.
+        if crate::store::remove_file_forced(&dest).is_ok() && std::fs::copy(&path, &dest).is_ok() {
             let _ = std::fs::remove_file(&path);
             moved += 1;
         }
@@ -5371,6 +5443,40 @@ mod tests {
             .find(|(n, _)| *n == "wow.toml")
             .expect("bundled wow pack");
         CompiledPack::new(toml::from_str::<Pack>(body).expect("parses")).expect("compiles")
+    }
+
+    #[test]
+    fn bepinex_starts_with_its_console_on_until_someone_turns_it_off() {
+        for game in ["repo.toml", "valheim.toml"] {
+            let (_, body) = crate::BUNDLED_PACKS.iter().find(|(n, _)| *n == game).expect("bundled");
+            let pack = CompiledPack::new(toml::from_str::<Pack>(body).expect("parses")).expect("compiles");
+            let client = pack.pack.targets.iter().find(|t| t.kind == crate::pack::TargetKind::Client).unwrap();
+            let root = std::env::temp_dir().join(format!("modifile-seed-{game}-{}", crate::paths::now_millis()));
+            let cfg = root.join("BepInEx/config/BepInEx.cfg");
+            std::fs::create_dir_all(&root).unwrap();
+
+            // No BepInEx, nothing written.
+            assert_eq!(seed_loader_defaults(&pack, client, &root), 0);
+            assert!(!cfg.exists());
+
+            std::fs::create_dir_all(root.join("BepInEx/core")).unwrap();
+            std::fs::write(root.join("BepInEx/core/BepInEx.dll"), b"").unwrap();
+            assert_eq!(seed_loader_defaults(&pack, client, &root), 1, "{game}");
+            let text = std::fs::read_to_string(&cfg).unwrap();
+            assert!(text.contains("[Logging.Console]") && text.contains("Enabled = true"), "{game}: {text}");
+
+            // Turned off, it stays off.
+            std::fs::write(&cfg, "[Logging.Console]\nEnabled = false\n").unwrap();
+            assert_eq!(seed_loader_defaults(&pack, client, &root), 0);
+            assert!(std::fs::read_to_string(&cfg).unwrap().contains("Enabled = false"));
+
+            // A dedicated server runs in a console of its own.
+            if let Some(server) = pack.pack.targets.iter().find(|t| t.kind == crate::pack::TargetKind::Server) {
+                std::fs::remove_file(&cfg).unwrap();
+                assert_eq!(seed_loader_defaults(&pack, server, &root), 0);
+            }
+            std::fs::remove_dir_all(&root).ok();
+        }
     }
 
     fn release(tag: &str, assets: &[&str], prerelease: bool) -> Release {

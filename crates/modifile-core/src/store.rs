@@ -363,6 +363,33 @@ pub(crate) fn set_readonly(path: &Path, readonly: bool) {
     let _ = std::fs::set_permissions(path, perms);
 }
 
+/// Delete a file, even a read-only one: Windows refuses to delete those
+/// ("Access is denied", os error 5), and every file Activate and Play place
+/// is a hard link to a sealed, read-only store file. Use this before putting
+/// a new file where one may be, never write into it: writing through a hard
+/// link rewrites the store's copy for every profile. A file that is not
+/// there is not an error.
+pub(crate) fn remove_file_forced(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            set_readonly(path, false);
+            std::fs::remove_file(path)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Make a copy Modifile just wrote writable. `std::fs::copy` carries the
+/// read-only flag across, so a copy of a store file would be sealed too,
+/// and the next save over it would fail.
+pub(crate) fn unseal_copy(path: &Path) {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.permissions().readonly()) {
+        set_readonly(path, false);
+    }
+}
+
 fn walk(root: &Path, dir: &Path, out: &mut Vec<StoredFile>) -> Result<()> {
     for entry in std::fs::read_dir(dir)?.flatten() {
         let path = entry.path();
@@ -480,6 +507,14 @@ pub fn extract_over(archive: &Path, dest: &Path, preserve: &[PathBuf]) -> Result
         }
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent)?;
+        }
+        // Never write into a file that is there: Activate and Play place
+        // files as hard links to the store, which is sealed read-only.
+        // Writing through one failed with "Access is denied (os error 5)"
+        // on `.doorstop_version`, and had it worked it would have rewritten
+        // the store's copy too. Unlink it, then write a new file.
+        if std::fs::symlink_metadata(&out_path).is_ok_and(|m| m.is_file() || m.is_symlink()) {
+            remove_file_forced(&out_path).ctx(format!("replacing {}", out_path.display()))?;
         }
         let mut out = std::io::BufWriter::new(
             std::fs::File::create(&out_path)
@@ -627,6 +662,36 @@ mod tests {
             safe_relative("./plugins/Mod.dll").unwrap(),
             PathBuf::from("plugins").join("Mod.dll")
         );
+    }
+
+    #[test]
+    fn a_loader_lays_over_read_only_links_without_touching_the_store() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("modifile-over-{}", crate::paths::now_millis()));
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+
+        // What Activate leaves: a hard link to a sealed store file.
+        let stored = dir.join("stored-doorstop-version");
+        std::fs::write(&stored, b"4.0.0").unwrap();
+        set_readonly(&stored, true);
+        std::fs::hard_link(&stored, game.join(".doorstop_version")).unwrap();
+
+        let archive = dir.join("bepinex.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file(".doorstop_version", options).unwrap();
+        zip.write_all(b"4.3.0").unwrap();
+        zip.start_file("BepInEx/core/BepInEx.dll", options).unwrap();
+        zip.write_all(b"dll").unwrap();
+        zip.finish().unwrap();
+
+        assert_eq!(extract_over(&archive, &game, &[]).unwrap(), 2);
+        assert_eq!(std::fs::read(game.join(".doorstop_version")).unwrap(), b"4.3.0");
+        assert_eq!(std::fs::read(&stored).unwrap(), b"4.0.0", "the store's copy is never written through");
+
+        set_readonly(&stored, false);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
