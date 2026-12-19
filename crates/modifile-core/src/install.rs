@@ -181,6 +181,7 @@ impl Engine {
         let (manifest, mut report) =
             deploy::apply(&plan, previous.as_ref(), self.store.root(), &id.name, options.force)?;
         report.restored = restored;
+        crate::engine::seed_loader_defaults(pack, &site.target, &dir);
         if let Some(parent) = manifest_path.parent() {
             std::fs::create_dir_all(parent).ok();
         }

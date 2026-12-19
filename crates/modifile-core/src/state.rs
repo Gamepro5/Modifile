@@ -50,10 +50,14 @@ fn copy_tree(from: &Path, to: &Path, report: &mut StateReport) -> Result<()> {
                 std::fs::create_dir_all(parent)?;
             }
             // Remove first: if the destination is a hard link into the store,
-            // writing through it would mutate shared content.
-            std::fs::remove_file(&dest).ok();
+            // writing through it would mutate shared content. Store files are
+            // read-only, and Windows will not delete those plainly.
+            crate::store::remove_file_forced(&dest).ctx(format!("replacing {}", dest.display()))?;
             std::fs::copy(&source, &dest)
                 .ctx(format!("copying {}", source.display()))?;
+            // Settings are the profile's to change; a sealed source must not
+            // make the copy unwritable.
+            crate::store::unseal_copy(&dest);
             report.files += 1;
             report.bytes += meta.len();
         }
@@ -155,8 +159,9 @@ fn copy_if_different(from: &Path, to: &Path, report: &mut StateReport) -> Result
         std::fs::create_dir_all(parent).ctx(format!("creating {}", parent.display()))?;
     }
     // Remove first, as in `copy_tree`: never write through a hard link.
-    std::fs::remove_file(to).ok();
+    crate::store::remove_file_forced(to).ctx(format!("replacing {}", to.display()))?;
     std::fs::copy(from, to).ctx(format!("copying {}", from.display()))?;
+    crate::store::unseal_copy(to);
     report.files += 1;
     report.bytes += source.len() as u64;
     Ok(())
@@ -199,7 +204,7 @@ pub fn clear(live: &Path) -> Result<()> {
         if meta.is_dir() {
             std::fs::remove_dir_all(&path).ok();
         } else {
-            std::fs::remove_file(&path).ok();
+            crate::store::remove_file_forced(&path).ok();
         }
     }
     Ok(())
@@ -284,8 +289,11 @@ mod tests {
         std::fs::create_dir_all(&live).unwrap();
         std::fs::create_dir_all(&saved).unwrap();
 
+        // Sealed, as every store file is: a plain delete of the link fails
+        // on Windows, which is what made restoring over it fail.
         let shared = store.join("default.cfg");
         std::fs::write(&shared, b"SHARED DEFAULT").unwrap();
+        crate::store::set_readonly(&shared, true);
         std::fs::hard_link(&shared, live.join("default.cfg")).unwrap();
         std::fs::write(saved.join("default.cfg"), b"my edit").unwrap();
 
@@ -301,6 +309,16 @@ mod tests {
             "SHARED DEFAULT"
         );
 
+        // Capturing the sealed file makes a copy the profile can still save over.
+        let sealed_live = root.join("sealed-live");
+        std::fs::create_dir_all(&sealed_live).unwrap();
+        std::fs::hard_link(&shared, sealed_live.join("default.cfg")).unwrap();
+        let kept = root.join("kept");
+        capture(&sealed_live, &kept).unwrap();
+        assert!(!std::fs::metadata(kept.join("default.cfg")).unwrap().permissions().readonly());
+        crate::paths::write_atomic(&kept.join("default.cfg"), b"edited later").unwrap();
+
+        crate::store::set_readonly(&shared, false);
         std::fs::remove_dir_all(&root).ok();
     }
 

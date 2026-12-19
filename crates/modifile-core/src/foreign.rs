@@ -198,10 +198,18 @@ pub(crate) fn move_path(from: &Path, to: &Path) -> Result<()> {
             }
             std::fs::copy(&file, &dest).ctx(format!("copying {}", file.display()))?;
         }
+        // Read-only files inside would stop the folder from going.
+        let mut copied = Vec::new();
+        walk(from, &mut copied);
+        for (file, _) in copied {
+            crate::store::remove_file_forced(&file).ctx(format!("removing {}", file.display()))?;
+        }
         std::fs::remove_dir_all(from).ctx(format!("removing {}", from.display()))?;
     } else {
         std::fs::copy(from, to).ctx(format!("copying {}", from.display()))?;
-        std::fs::remove_file(from).ctx(format!("removing {}", from.display()))?;
+        // A read-only file (a store link, or one another manager sealed)
+        // cannot be deleted plainly on Windows.
+        crate::store::remove_file_forced(from).ctx(format!("removing {}", from.display()))?;
     }
     Ok(())
 }
@@ -544,7 +552,7 @@ impl Engine {
 
 /// `root/rel`, refusing anything that climbs out of `root`. The paths come
 /// from the window, which got them from us, but they are still input.
-fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
+pub(crate) fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
     let rel = Path::new(rel);
     if rel.is_absolute()
         || rel

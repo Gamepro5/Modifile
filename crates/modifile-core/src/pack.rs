@@ -567,6 +567,12 @@ pub struct LoaderDef {
     /// server usually needs the same loader as the client.
     #[serde(default)]
     pub targets: Option<Vec<String>>,
+    /// Files written for a game's client when the loader is installed and
+    /// the file is not there yet, by path relative to `into`: settings the
+    /// loader would otherwise create on first start with a worse default.
+    /// Never written over an existing file, so a change someone makes stays.
+    #[serde(default)]
+    pub defaults: BTreeMap<String, String>,
 }
 
 impl LoaderDef {
