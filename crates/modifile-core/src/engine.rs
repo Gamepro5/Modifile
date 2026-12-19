@@ -4648,7 +4648,7 @@ impl Engine {
     }
 
     /// The loader this profile uses, from its pack.
-    fn loader_def<'p>(
+    pub(crate) fn loader_def<'p>(
         &self,
         pack: &'p CompiledPack,
         profile: &Profile,

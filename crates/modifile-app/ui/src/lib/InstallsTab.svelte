@@ -122,7 +122,9 @@
           <Icon name={site.loader.state === "installed" ? "check" : "alert"} />
           <div class="grow col" style="gap:3px">
             <b>{site.loader.text}</b>
-            {#if site.loader.state === "missing"}
+            {#if site.loader.state === "missing" && site.loader_in_profile}
+              <span class="small">A mod in this profile installs it along with the others, so there is nothing to do.</span>
+            {:else if site.loader.state === "missing"}
               <span class="small">Mods install, but the game ignores them until the loader is there.
                 {#if view.loader === "forge" || view.loader === "neoforge"}Modifile runs the official installer with Java.{/if}</span>
             {/if}

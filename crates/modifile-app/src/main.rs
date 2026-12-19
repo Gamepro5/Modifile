@@ -416,6 +416,8 @@ struct SiteView {
     /// Shared mode: which profile occupies the game folder, if any.
     occupied_by: Option<String>,
     loader: Option<LoaderView>,
+    /// The loader is not in the game, but a mod in this profile installs it.
+    loader_in_profile: bool,
     server: Option<ServerView>,
     running: Option<String>,
     launcher_version: Option<String>,
@@ -699,12 +701,22 @@ async fn profile_view(state: State<'_, App>, game: String, name: String) -> Res<
         } else {
             site.dir.clone()
         };
-        let loader = loader_root.as_deref().and_then(|root| {
+        let found = loader_root.as_deref().and_then(|root| {
             engine
                 .loader_state(pack, &profile, root)
                 .filter(|(def, _)| def.applies_to(&site.target.id))
-                .map(|(def, s)| loader_view(s, &def.name))
+                .map(|(def, s)| (root, def, s))
         });
+        // Missing from the game, but a mod in the profile brings it (a
+        // Thunderstore modpack lists BepInExPack): installing it is not
+        // something to ask for.
+        let loader_in_profile = found.as_ref().is_some_and(|(root, def, s)| {
+            matches!(s, modifile_core::loader::LoaderState::NotInstalled)
+                && engine
+                    .plan(pack, &profile, &lock, &site.target, root)
+                    .is_ok_and(|plan| modifile_core::deploy::places_loader(&plan.files, def))
+        });
+        let loader = found.map(|(_, def, s)| loader_view(s, &def.name));
         let server = site.target.standalone.then(|| {
             let record = site
                 .dir
@@ -765,6 +777,7 @@ async fn profile_view(state: State<'_, App>, game: String, name: String) -> Res<
             files,
             occupied_by,
             loader,
+            loader_in_profile,
             server,
             running,
             launcher_version,
