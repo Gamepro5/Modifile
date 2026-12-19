@@ -49,8 +49,39 @@
   /// or playing, and what to carry on with once it is answered.
   let oldLoaders = $state<{ loaders: OldLoader[]; then: () => void } | null>(null);
 
+  /// A client the game's mod loader (BepInEx) is missing from, when no mod in
+  /// the profile brings it either. The Installs tab has the button too, but
+  /// most people never look there and then wonder why no mod loads.
+  /// Minecraft is left out: its loader is set up through its own launcher
+  /// profile, with flows of their own.
+  const missingLoader = $derived(
+    view && view.catalog !== "minecraft"
+      ? (view.sites.find((s) => !s.standalone && s.loader?.state === "missing" && !s.loader_in_profile) ?? null)
+      : null,
+  );
+  /// Play or Activate waiting on the answer to "install the loader first?".
+  let loaderAsk = $state<{ then: () => void } | null>(null);
+
+  async function installMissingLoader(): Promise<boolean> {
+    const site = missingLoader;
+    if (!site?.loader) return true;
+    const done = await run(`loader-${key}-${site.target_id}`, `Installing ${site.loader.name}`, () =>
+      api.installLoader(game, name, site.target_id),
+    );
+    if (done) toast("good", `Installed ${done}`);
+    await reload();
+    return !!done;
+  }
+
+  /// Offer the missing loader first, then ask about another manager's
+  /// loader, then go on.
+  function loaderFirst(then: () => void) {
+    if (missingLoader) loaderAsk = { then };
+    else oldLoaderFirst(then);
+  }
+
   /// Ask about another manager's loader first, if there is one; then go on.
-  async function loaderFirst(then: () => void) {
+  async function oldLoaderFirst(then: () => void) {
     let loaders: OldLoader[] = [];
     try {
       loaders = await api.loaderCheck(game, name);
@@ -440,6 +471,17 @@
           <Icon name="alert" size={20} />
           <span><b>{runningNow}.</b> Its mods are locked until you close it: adding, removing or changing mods under a running game can crash it or damage a world.</span>
         </div>
+      {:else if missingLoader?.loader}
+        {@const l = missingLoader.loader}
+        <div class="notice warn small running loaderbar">
+          <Icon name="alert" size={20} />
+          <span class="grow"><b>{l.name} isn't installed.</b> {view.game_name} loads mods only through {l.name}: without it
+            they install and the game ignores them.</span>
+          <button class="small primary" onclick={installMissingLoader} disabled={isBusy(`loader-${key}-${missingLoader.target_id}`)}>
+            {#if isBusy(`loader-${key}-${missingLoader.target_id}`)}<div class="spinner"></div>{/if}
+            Install {l.name}
+          </button>
+        </div>
       {/if}
     </header>
 
@@ -485,6 +527,28 @@
         if (download) await autoDownload();
         await startGame();
       }} />
+  {/if}
+  {#if loaderAsk && missingLoader?.loader}
+    {@const next = loaderAsk.then}
+    {@const l = missingLoader.loader}
+    <Modal title="Install {l.name} first?" onclose={() => (loaderAsk = null)} width={600}>
+      <p>
+        {view.game_name} loads mods only through {l.name}, and it isn't installed. Without it the mods go in and
+        the game runs without them. Modifile can install it now; it takes a few seconds.
+      </p>
+      {#snippet footer()}
+        <button class="ghost" onclick={() => { loaderAsk = null; oldLoaderFirst(next); }}>Continue without it</button>
+        <button class="primary" disabled={isBusy(`loader-${key}-${missingLoader.target_id}`)}
+          onclick={async () => {
+            if (!(await installMissingLoader())) return;
+            loaderAsk = null;
+            oldLoaderFirst(next);
+          }}>
+          {#if isBusy(`loader-${key}-${missingLoader.target_id}`)}<div class="spinner"></div>{/if}
+          Install {l.name} and continue
+        </button>
+      {/snippet}
+    </Modal>
   {/if}
   {#if oldLoaders}
     {@const next = oldLoaders.then}
@@ -574,6 +638,8 @@
   .headbar { margin: 0 -30px; display: flex; }
   .running { margin-top: 12px; display: flex; gap: 10px; align-items: flex-start; }
   .running :global(svg) { flex: none; color: var(--warn); margin-top: 1px; }
+  .loaderbar { align-items: center; }
+  .loaderbar button { flex: none; }
   .check { align-items: flex-start; gap: 10px; cursor: pointer; }
   .check input { margin-top: 3px; width: auto; }
   .headbar :global(.track) { border-radius: 0; height: 4px; }

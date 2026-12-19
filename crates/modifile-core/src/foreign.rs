@@ -267,6 +267,31 @@ impl Engine {
         crate::paths::write_atomic(&path, &serde_json::to_vec(&(snapshot, root))?)
     }
 
+    /// The folders that hold the mod loader itself, such as `BepInEx/core`:
+    /// the folder of each of its markers that is present. They are the
+    /// loader's whoever put them there (Modifile's own installer, a hand
+    /// install, another manager), and Modifile's installer keeps no record of
+    /// what it extracted, so without this its own BepInEx was reported as a
+    /// stranger in the mods folder, or as files a mod added while the game ran.
+    /// Moving them out would leave a game that loads no mods at all.
+    fn loader_dirs(&self, pack: &CompiledPack, profile: &Profile, target: &Target, root: &Path) -> Vec<PathBuf> {
+        let Ok(def) = self.loader_def(pack, profile) else {
+            return Vec::new();
+        };
+        if def.kind != crate::pack::LoaderKind::Archive || !def.applies_to(&target.id) {
+            return Vec::new();
+        }
+        let base = def.install_dir(root);
+        def.markers
+            .iter()
+            .map(|m| base.join(m))
+            .filter(|m| m.is_file())
+            .filter_map(|m| m.parent().map(Path::to_path_buf))
+            // A marker at the top of the folder would excuse everything.
+            .filter(|dir| dir != root && dir != &base)
+            .collect()
+    }
+
     /// The record of what Modifile placed in `root` for this target, whether
     /// it is the game's folder or the profile's own.
     fn manifest_at(&self, pack: &CompiledPack, profile: &Profile, target: &Target, root: &Path) -> Option<Manifest> {
@@ -298,6 +323,7 @@ impl Engine {
             .map(|m| m.files.iter().map(|f| m.path_of(f)).collect())
             .unwrap_or_default();
         let launched = self.launch_snapshot(profile, target, root);
+        let loader_dirs = self.loader_dirs(pack, profile, target, root);
 
         let mut items: BTreeMap<PathBuf, ForeignItem> = BTreeMap::new();
         for (dir, is_state) in pack.managed_dirs(target, root) {
@@ -316,6 +342,9 @@ impl Engine {
                     continue;
                 }
                 if path.strip_prefix(root).is_ok_and(|r| pack.is_game_owned(&rel_string(r))) {
+                    continue;
+                }
+                if path.parent().is_some_and(|p| loader_dirs.iter().any(|d| d == p)) {
                     continue;
                 }
                 let Ok(inside) = path.strip_prefix(&dir) else { continue };
@@ -574,6 +603,38 @@ mod tests {
         assert!(caught.appeared_while_playing);
         assert_eq!(caught.suspect.as_deref(), Some("cozystudioscore"));
         assert_eq!(caught.evidence.as_deref(), Some("config/cozystudioscore/auto_ftb_mods.json"));
+
+        std::fs::remove_dir_all(&engine.paths.home).ok();
+    }
+
+    #[test]
+    fn bepinex_itself_is_never_a_stranger_or_an_injection() {
+        let engine = engine("bepinex");
+        let pack = engine.pack("repo").expect("repo pack").clone();
+        let target = pack.target("client").expect("client").clone();
+        let root = engine.paths.home.join("REPO");
+        std::fs::create_dir_all(root.join("BepInEx/plugins")).unwrap();
+        std::fs::write(root.join("BepInEx/plugins/ByHand.dll"), b"a plugin").unwrap();
+        let profile = Profile::new("main", "repo");
+        let lock = Lock::default();
+
+        // Played once before BepInEx was there.
+        engine.record_launch(&pack, &profile, &target, &root).unwrap();
+
+        // Then BepInEx goes in, the way the Install button lays it over the
+        // game, and while the game runs a mod drops a patcher.
+        std::fs::create_dir_all(root.join("BepInEx/core")).unwrap();
+        for name in ["BepInEx.dll", "BepInEx.Preloader.dll", "0Harmony.dll", "BepInEx.xml"] {
+            std::fs::write(root.join("BepInEx/core").join(name), name.as_bytes()).unwrap();
+        }
+        std::fs::create_dir_all(root.join("BepInEx/patchers")).unwrap();
+        std::fs::write(root.join("BepInEx/patchers/Sneaky.dll"), b"sneaky").unwrap();
+
+        let items = engine.foreign_items(&pack, &profile, &lock, &target, &root).unwrap();
+        let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["Sneaky.dll", "ByHand.dll"], "{items:?}");
+        assert!(items.iter().find(|i| i.name == "Sneaky.dll").unwrap().appeared_while_playing);
+        assert!(!items.iter().find(|i| i.name == "ByHand.dll").unwrap().appeared_while_playing);
 
         std::fs::remove_dir_all(&engine.paths.home).ok();
     }

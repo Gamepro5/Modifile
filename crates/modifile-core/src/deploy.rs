@@ -315,6 +315,17 @@ pub(crate) fn mod_folder(asset: &str, id: &crate::source::ModId) -> String {
     if clean.is_empty() { "mod".to_string() } else { clean }
 }
 
+/// Whether these files include the loader itself, by one of its markers: a
+/// mod in the profile that ships BepInEx, such as BepInExPack.
+pub fn places_loader(files: &[PlannedFile], loader: &crate::pack::LoaderDef) -> bool {
+    let into = Path::new(if loader.into == "." { "" } else { loader.into.as_str() });
+    loader
+        .markers
+        .iter()
+        .map(|m| into.join(m))
+        .any(|marker| files.iter().any(|f| f.rel == marker))
+}
+
 pub fn plan(
     pack: &CompiledPack,
     target: &Target,
@@ -424,8 +435,12 @@ pub fn plan(
         })
         .collect();
 
+    let files: Vec<PlannedFile> = claims.into_values().collect();
+
     // A Unity game without BepInEx reads none of this. Say so at plan time
-    // rather than letting someone launch a game that ignores every mod.
+    // rather than letting someone launch a game that ignores every mod. A
+    // profile that brings BepInEx itself (Thunderstore modpacks list
+    // BepInExPack) is not missing it.
     let missing_loader = pack
         .pack
         .loaders
@@ -433,6 +448,7 @@ pub fn plan(
         .find(|l| {
             l.kind == crate::pack::LoaderKind::Archive
                 && !crate::loader::markers_present(root, &l.markers)
+                && !places_loader(&files, l)
         })
         .map(|l| l.name.clone());
 
@@ -441,7 +457,7 @@ pub fn plan(
         target: target.id.clone(),
         root: root.to_path_buf(),
         instance: instance.map(Path::to_path_buf),
-        files: claims.into_values().collect(),
+        files,
         conflicts,
         empty_mods,
         missing_loader,

@@ -149,6 +149,8 @@ export interface SiteView {
   files: number;
   occupied_by: string | null;
   loader: LoaderView | null;
+  /// The loader is not in the game, but a mod in this profile installs it.
+  loader_in_profile: boolean;
   server: ServerView | null;
   running: string | null;
   launcher_version: string | null;
