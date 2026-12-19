@@ -49,15 +49,22 @@
   /// or playing, and what to carry on with once it is answered.
   let oldLoaders = $state<{ loaders: OldLoader[]; then: () => void } | null>(null);
 
-  /// A client the game's mod loader (BepInEx) is missing from, when no mod in
-  /// the profile brings it either. The Installs tab has the button too, but
-  /// most people never look there and then wonder why no mod loads.
-  /// Minecraft is left out: its loader is set up through its own launcher
-  /// profile, with flows of their own.
+  /// A client the profile's mod loader (BepInEx, Fabric, Forge…) is missing
+  /// from, or is there only for another game version, when no mod in the
+  /// profile brings it either. The Installs tab has the button too, but most
+  /// people never look there and then wonder why no mod loads. A server is
+  /// left out: building it installs its loader.
   const missingLoader = $derived(
-    view && view.catalog !== "minecraft"
-      ? (view.sites.find((s) => !s.standalone && s.loader?.state === "missing" && !s.loader_in_profile) ?? null)
-      : null,
+    view?.sites.find(
+      (s) => !s.standalone && (s.loader?.state === "missing" || s.loader?.state === "wrong") && !s.loader_in_profile,
+    ) ?? null,
+  );
+  /// What the loader's installer does that a person should know before
+  /// pressing the button.
+  const loaderHow = $derived(
+    view?.loader === "forge" || view?.loader === "neoforge"
+      ? "Modifile runs its official installer with Java, which can take a minute."
+      : "Modifile can install it now.",
   );
   /// Play or Activate waiting on the answer to "install the loader first?".
   let loaderAsk = $state<{ then: () => void } | null>(null);
@@ -475,8 +482,8 @@
         {@const l = missingLoader.loader}
         <div class="notice warn small running loaderbar">
           <Icon name="alert" size={20} />
-          <span class="grow"><b>{l.name} isn't installed.</b> {view.game_name} loads mods only through {l.name}: without it
-            they install and the game ignores them.</span>
+          <span class="grow"><b>{l.name} isn't installed{l.state === "wrong" ? ` for ${view.game_name} ${view.game_version ?? ""}` : ""}.</b>
+            {view.game_name} loads mods only through {l.name}: without it they install and the game ignores them.</span>
           <button class="small primary" onclick={installMissingLoader} disabled={isBusy(`loader-${key}-${missingLoader.target_id}`)}>
             {#if isBusy(`loader-${key}-${missingLoader.target_id}`)}<div class="spinner"></div>{/if}
             Install {l.name}
@@ -533,8 +540,9 @@
     {@const l = missingLoader.loader}
     <Modal title="Install {l.name} first?" onclose={() => (loaderAsk = null)} width={600}>
       <p>
-        {view.game_name} loads mods only through {l.name}, and it isn't installed. Without it the mods go in and
-        the game runs without them. Modifile can install it now; it takes a few seconds.
+        {view.game_name} loads mods only through {l.name}, and it isn't installed{l.state === "wrong"
+          ? ` for ${view.game_name} ${view.game_version ?? ""}`
+          : ""}. Without it the mods go in and the game runs without them. {loaderHow}
       </p>
       {#snippet footer()}
         <button class="ghost" onclick={() => { loaderAsk = null; oldLoaderFirst(next); }}>Continue without it</button>
