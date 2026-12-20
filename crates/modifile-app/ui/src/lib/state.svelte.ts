@@ -15,7 +15,7 @@ export type Route =
 export type Tour = "main" | "add-game";
 const TOUR_HINT: Record<Tour, string> = { main: "tutorial", "add-game": "tour:add-game" };
 
-export type ProfileTab = "mods" | "add" | "installs" | "configs" | "activity";
+export type ProfileTab = "mods" | "add" | "loader" | "installs" | "configs" | "activity";
 
 export interface LogLine { level: "info" | "good" | "warn" | "error"; text: string; at: number }
 export interface Toast { id: number; level: LogLine["level"]; text: string; action?: ToastAction }

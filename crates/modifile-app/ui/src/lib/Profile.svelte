@@ -12,7 +12,7 @@
   import InstallsTab from "./InstallsTab.svelte";
   import ConfigsTab from "./ConfigsTab.svelte";
   import ActivityLog from "./ActivityLog.svelte";
-  import VersionChange from "./VersionChange.svelte";
+  import LoaderTab from "./LoaderTab.svelte";
   import PackUpdateModal from "./PackUpdateModal.svelte";
   import UpdatesModal from "./UpdatesModal.svelte";
   import ForeignModal from "./ForeignModal.svelte";
@@ -35,7 +35,7 @@
   let packUpdate = $state<string | null>(null);
   // Arriving with a newer .mfpack opens straight into the pack update.
   // svelte-ignore state_referenced_locally
-  let modal: "" | "version" | "pack" | "rename" | "delete" | "updates" = $state(packFile ? "pack" : "");
+  let modal: "" | "pack" | "rename" | "delete" | "updates" = $state(packFile ? "pack" : "");
   let renameTo = $state(name);
   let deleteWord = $state("");
   // On by default: a deleted profile's mods are rarely wanted again, and
@@ -51,7 +51,7 @@
 
   /// A client the profile's mod loader (BepInEx, Fabric, Forge…) is missing
   /// from, or is there only for another game version, when no mod in the
-  /// profile brings it either. The Installs tab has the button too, but most
+  /// profile brings it either. The Mod loader tab has the button too, but most
   /// people never look there and then wonder why no mod loads. A server is
   /// left out: building it installs its loader.
   const missingLoader = $derived(
@@ -201,7 +201,7 @@
   }
 
   // One button for "get this profile current": anything not downloaded is
-  // fetched first, then the list of newer builds opens to choose from.
+  // fetched first, then the list of builds to move to opens to choose from.
   async function checkUpdates() {
     if (view && view.missing > 0) await autoDownload();
     modal = "updates";
@@ -352,13 +352,16 @@
     }
   }
 
-  const tabs: { id: ProfileTab; label: string; icon: string }[] = [
+  /// Games that load mods through a loader get a tab for it.
+  const hasLoaderTab = $derived(!!view && (view.has_loader || view.loaders.length > 0));
+  const tabs = $derived<{ id: ProfileTab; label: string; icon: string }[]>([
     { id: "mods", label: "Mods", icon: "list" },
     { id: "add", label: "Add mods", icon: "plus" },
+    ...(hasLoaderTab ? [{ id: "loader" as ProfileTab, label: "Mod loader", icon: "cpu" }] : []),
     { id: "installs", label: "Installs", icon: "folder" },
     { id: "configs", label: "Settings files", icon: "sliders" },
     { id: "activity", label: "Activity", icon: "activity" },
-  ];
+  ]);
 </script>
 
 <svelte:window onclick={() => (menu = false)} />
@@ -387,7 +390,7 @@
           <h1 class="ellipsis">{view.name}</h1>
           <div class="row wrap">
             {#if view.needs_game_version || view.loaders.length}
-              <button class="chip accent" title="Change game version or loader" onclick={() => (modal = "version")}>
+              <button class="chip accent" title="The mod loader: its builds, and changing game version or loader" onclick={() => (tab = "loader")}>
                 {view.game_version ?? "no version"} · {loaderName(view.loader)}{view.loader_version ? ` ${view.loader_version}` : ""}
                 <Icon name="edit" size={14} />
               </button>
@@ -413,10 +416,10 @@
           {#if isBusy(`sync-${key}`)}<div class="spinner"></div>{/if}
           <button class:primary={view.missing > 0 && !downloading} onclick={checkUpdates} disabled={downloading || !view.mods.length}
             title={view.missing
-              ? `Download the ${view.missing} mod(s) not downloaded yet, then see which mods have newer builds`
-              : "See which mods have newer builds, and choose which to take"}>
+              ? `Download the ${view.missing} mod(s) not downloaded yet, then see which builds the others could move to`
+              : "See which builds mods could move to (newer ones, or older ones that match this profile's game version) and choose which to take"}>
             <Icon name={downloading ? "download" : "refresh"} />
-            {downloading ? "Downloading…" : view.missing ? `Download ${view.missing} & check for updates` : "Check for updates"}
+            {downloading ? "Downloading…" : view.missing ? `Download ${view.missing} & check versions` : "Check mod versions"}
           </button>
           {#if shared.length}
             <button class:primary={!sharedActive && view.missing === 0} onclick={toggleActive}
@@ -467,6 +470,7 @@
             <Icon name={t.icon} size={18} />{t.label}
             {#if t.id === "mods"}<span class="count">{view.mods.length}</span>{/if}
             {#if t.id === "installs" && server && !server.server?.set_up}<span class="count">!</span>{/if}
+            {#if t.id === "loader" && (missingLoader || (view.loaders.length && !view.loader))}<span class="count warn">!</span>{/if}
           </button>
         {/each}
       </nav>
@@ -495,12 +499,17 @@
     <section class="content">
       {#if tab === "mods"}
         <ModsTab {view} {summaries} {lastSync} {downloading} progress={ui.progress[key]} ondownload={autoDownload} onchange={reload}
-          onadd={() => (tab = "add")} ondismiss={() => (lastSync = null)} />
+          onadd={() => (tab = "add")} ondismiss={() => (lastSync = null)} onloader={hasLoaderTab ? () => (tab = "loader") : undefined}
+          onupdates={checkUpdates} />
       {:else if tab === "add"}
         <AddTab {view} game={gameView} {downloading}
           onadded={() => { reload(); loadSummaries(); autoDownload(); }} />
+      {:else if tab === "loader"}
+        <LoaderTab {view} game={gameView} {summaries} onchange={() => { reload(); loadSummaries(); }} ondownload={autoDownload}
+          onupdates={checkUpdates} onmods={() => (tab = "mods")} />
       {:else if tab === "installs"}
-        <InstallsTab {view} game={gameView} onchange={reload} onactivate={startActivate} />
+        <InstallsTab {view} game={gameView} onchange={reload} onactivate={startActivate}
+          onloader={hasLoaderTab ? () => (tab = "loader") : undefined} />
       {:else if tab === "configs"}
         <ConfigsTab {view} />
       {:else}
@@ -580,8 +589,6 @@
         reload();
         refreshGames();
       }} />
-  {:else if modal === "version"}
-    <VersionChange {view} game={gameView} onclose={() => (modal = "")} ondone={() => { modal = ""; autoDownload(); }} />
   {:else if modal === "pack"}
     <PackUpdateModal {view} available={packUpdate} initialFile={packFile} onclose={() => (modal = "")} ondone={() => { modal = ""; packUpdate = null; loadSummaries(); autoDownload(); }} />
   {:else if modal === "rename"}

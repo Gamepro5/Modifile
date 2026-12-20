@@ -58,10 +58,15 @@ pub struct Compat {
     pub current: Option<String>,
     pub ok: bool,
     pub note: String,
+    /// The site could not be asked (offline, down): `ok` false then says
+    /// nothing about whether a build exists.
+    #[serde(default)]
+    pub failed: bool,
 }
 
-/// A mod with a newer build than the one installed, found by a check that
-/// downloads nothing.
+/// A build to move a mod to, found by a check that downloads nothing: a
+/// newer one, or the one for the profile's game version and loader when the
+/// installed build was made for another.
 #[derive(Debug, Clone, Serialize)]
 pub struct Available {
     pub id: ModId,
@@ -72,12 +77,20 @@ pub struct Available {
     /// The mod is held at a version, so it only moves if the user says so.
     pub held: bool,
     pub prerelease: bool,
+    /// The installed build is not one made for the profile's game version
+    /// and loader (it changed since); `latest` is the build that is.
+    pub retarget: bool,
+    /// `latest` came out before what is installed: a step back, as moving to
+    /// an older game version needs.
+    pub older: bool,
 }
 
 impl Engine {
-    /// Which mods have a newer build for this profile's game version and
-    /// loader. Nothing is downloaded and nothing changes — this is the list
-    /// someone looks at before choosing what to update.
+    /// Which mods have another build to take for this profile's game version
+    /// and loader: a newer one, or, where what is installed was made for
+    /// another version, the right one even when it is older. Nothing is
+    /// downloaded and nothing changes; this is the list someone looks at
+    /// before choosing.
     pub async fn check_updates(&self, pack: &CompiledPack, profile: &Profile) -> Vec<Available> {
         use futures::StreamExt;
         let lock = crate::profile::Lock::load(&self.paths.lock_file(&profile.id())).unwrap_or_default();
@@ -88,13 +101,16 @@ impl Engine {
                 let current_at = locked.map(|l| l.published_at.clone()).unwrap_or_default();
                 async move {
                     let installed = current.as_deref().or(entry.pin.as_deref());
-                    let release = self
+                    let (release, retarget) = self
                         .update_for(pack, profile, &entry.id, installed, &current_at)
                         .await
                         .ok()??;
                     if installed == Some(release.tag.as_str()) {
                         return None;
                     }
+                    let older = !current_at.is_empty()
+                        && !release.published_at.is_empty()
+                        && crate::engine::is_later(&current_at, &release.published_at);
                     Some(Available {
                         id: entry.id.clone(),
                         current,
@@ -102,6 +118,8 @@ impl Engine {
                         published_at: release.published_at,
                         held: entry.pin.is_some(),
                         prerelease: release.prerelease,
+                        retarget,
+                        older,
                     })
                 }
             }),
@@ -144,11 +162,18 @@ impl Engine {
         Ok(tag.and_then(|tag| releases.into_iter().find(|r| r.tag == tag)))
     }
 
-    /// The build to offer as an update over `installed`, if any.
+    /// The build to offer over `installed`, if any, and whether it is offered
+    /// because `installed` was made for another game version or loader.
     ///
-    /// Only builds published after the installed one count. Stable builds win,
-    /// but someone already on a beta is offered newer betas, because for a mod
-    /// whose recent builds are all betas the "newest stable" is a downgrade.
+    /// Normally only builds published after the installed one count. Stable
+    /// builds win, but someone already on a beta is offered newer betas,
+    /// because for a mod whose recent builds are all betas the "newest
+    /// stable" is a downgrade.
+    ///
+    /// When the installed build is not among this profile's builds at all
+    /// (the profile moved to another version or loader), the best build for
+    /// the profile is offered whatever its date: going back to an older
+    /// Minecraft means an older build, and "newer only" would offer nothing.
     async fn update_for(
         &self,
         pack: &CompiledPack,
@@ -156,12 +181,20 @@ impl Engine {
         id: &ModId,
         installed: Option<&str>,
         installed_at: &str,
-    ) -> Result<Option<Release>> {
+    ) -> Result<Option<(Release, bool)>> {
         let filter = Self::filter_for(profile);
         let (releases, _) = self.fetch(id, &filter, pack, None, None).await?;
         let targets = Self::targets_of(pack, profile);
 
         let current = installed.and_then(|tag| releases.iter().find(|r| r.tag == tag));
+        // Only sources that publish per version and loader leave the installed
+        // build out of the list; GitHub and the like list everything.
+        if installed.is_some() && current.is_none() && (filter.game_version.is_some() || filter.loader.is_some()) {
+            let tag = Self::newest_usable(pack, &releases, false, &targets)
+                .or_else(|| Self::newest_usable(pack, &releases, true, &targets))
+                .map(str::to_string);
+            return Ok(tag.and_then(|tag| releases.into_iter().find(|r| r.tag == tag)).map(|r| (r, true)));
+        }
         let since = current
             .map(|r| r.published_at.as_str())
             .filter(|at| !at.is_empty())
@@ -181,7 +214,7 @@ impl Engine {
                     .flatten()
             })
             .map(str::to_string);
-        Ok(tag.and_then(|tag| newer.into_iter().find(|r| r.tag == tag)))
+        Ok(tag.and_then(|tag| newer.into_iter().find(|r| r.tag == tag)).map(|r| (r, false)))
     }
 
     /// A project's preferred id, and every other name it answers to.
@@ -406,7 +439,9 @@ impl Engine {
         target.loader = loader;
         let lock = crate::profile::Lock::load(&self.paths.lock_file(&profile.id())).unwrap_or_default();
 
-        futures::stream::iter(profile.mods.iter().filter(|m| m.enabled).map(|entry| {
+        // Parked mods are asked about too: the new combination may be the
+        // one they have a build for.
+        futures::stream::iter(profile.mods.iter().filter(|m| m.enabled || m.parked).map(|entry| {
             let target = &target;
             let current = lock.get(&entry.id).map(|l| l.version.clone());
             async move {
@@ -417,6 +452,7 @@ impl Engine {
                         current,
                         ok: false,
                         note: "added from a file; check it yourself".to_string(),
+                        failed: false,
                     };
                 }
                 match self.best_release(pack, target, &entry.id).await {
@@ -426,6 +462,7 @@ impl Engine {
                         current,
                         ok: true,
                         note: String::new(),
+                        failed: false,
                     },
                     Ok(None) => Compat {
                         id: entry.id.clone(),
@@ -433,6 +470,7 @@ impl Engine {
                         current,
                         ok: false,
                         note: format!("no build for {}", Self::filter_for(target).describe()),
+                        failed: false,
                     },
                     Err(e) => Compat {
                         id: entry.id.clone(),
@@ -440,6 +478,7 @@ impl Engine {
                         current,
                         ok: false,
                         note: e.to_string(),
+                        failed: true,
                     },
                 }
             }
@@ -455,7 +494,13 @@ impl Engine {
     /// Held versions are released — a hold names a build for the old version
     /// and would otherwise pin the mod to something that cannot load. Mods
     /// with no build for the new combination are disabled rather than removed,
-    /// so they come back once one is published. Returns the ones disabled.
+    /// so they come back once one is published: they are marked parked, and
+    /// a parked mod the check found a build for is turned back on. Returns
+    /// the ones disabled.
+    ///
+    /// Nothing is downloaded or replaced: the builds already there stay until
+    /// the user takes the new ones from Check mod versions, which looks them
+    /// up for the new combination.
     pub fn retarget(
         &self,
         profile: &mut Profile,
@@ -477,12 +522,49 @@ impl Engine {
             }
             entry.pin = None;
             entry.file = None;
-            if compat.iter().any(|c| c.id == entry.id && !c.ok) && entry.enabled {
+            // A lookup that failed says nothing either way: leave the mod be.
+            let verdict = compat.iter().find(|c| c.id == entry.id && !c.failed).map(|c| c.ok);
+            if verdict == Some(false) && entry.enabled {
                 entry.enabled = false;
+                entry.parked = true;
                 disabled.push(entry.id.clone());
+            } else if verdict == Some(true) && entry.parked {
+                entry.enabled = true;
+                entry.parked = false;
             }
         }
         disabled
+    }
+
+    /// Turn parked mods back on where a build for the profile's own game
+    /// version and loader has turned up since. Returns the ones turned on;
+    /// their old builds leave `lock`, so the next download fetches the new.
+    pub async fn unpark(
+        &self,
+        pack: &CompiledPack,
+        profile: &mut Profile,
+        lock: &mut crate::profile::Lock,
+    ) -> Vec<ModId> {
+        if !profile.mods.iter().any(|m| m.parked) {
+            return Vec::new();
+        }
+        let mut only_parked = profile.clone();
+        for m in &mut only_parked.mods {
+            m.enabled = false;
+        }
+        let compat = self
+            .check_compat(pack, &only_parked, profile.game_version.clone(), profile.loader.clone())
+            .await;
+        let mut back = Vec::new();
+        for entry in profile.mods.iter_mut().filter(|m| m.parked) {
+            if compat.iter().any(|c| c.id == entry.id && c.ok) {
+                entry.parked = false;
+                entry.enabled = true;
+                back.push(entry.id.clone());
+            }
+        }
+        lock.mods.retain(|l| !back.contains(&l.id));
+        back
     }
 
     /// Names and icons for every mod in a profile, for a list people can read.
@@ -617,19 +699,25 @@ mod tests {
         held.pin = Some("1.0".into());
         profile.add(held);
         profile.add(ModEntry::new(b.clone()));
+        let c = ModId::project(SourceKind::Modrinth, "c");
+        profile.add(ModEntry::new(c.clone()));
 
         let compat = vec![
-            Compat { id: a.clone(), version: Some("2.0".into()), current: None, ok: true, note: String::new() },
-            Compat { id: b.clone(), version: None, current: None, ok: false, note: "no build".into() },
+            Compat { id: a.clone(), version: Some("2.0".into()), current: None, ok: true, note: String::new(), failed: false },
+            Compat { id: b.clone(), version: None, current: None, ok: false, note: "no build".into(), failed: false },
+            // Offline for this one: it is not switched off for that.
+            Compat { id: c.clone(), version: None, current: None, ok: false, note: "timed out".into(), failed: true },
         ];
         let disabled = engine.retarget(&mut profile, Some("1.21.1".into()), Some("fabric".into()), &compat);
 
         assert_eq!(disabled, vec![b.clone()]);
+        assert!(profile.find(&b).unwrap().parked);
         assert_eq!(profile.game_version.as_deref(), Some("1.21.1"));
         assert!(profile.loader_version.is_none(), "a loader build is per game version");
         assert!(profile.find(&a).unwrap().pin.is_none());
         assert!(profile.find(&a).unwrap().enabled);
         assert!(!profile.find(&b).unwrap().enabled);
+        assert!(profile.find(&c).unwrap().enabled, "a failed lookup is not a missing build");
         std::fs::remove_dir_all(&dir).ok();
     }
 

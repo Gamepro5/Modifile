@@ -53,6 +53,102 @@ pub struct Missing {
     pub needs: Vec<String>,
 }
 
+/// What one downloaded mod's own file says it was built for, and whether
+/// that matches the profile.
+#[derive(Debug, Clone, Serialize)]
+pub struct Fit {
+    pub id: ModId,
+    /// `fabric`, `quilt`, `forge` or `neoforge`.
+    pub loader: String,
+    /// The Minecraft versions it says it runs on, as it writes them.
+    pub minecraft: Option<String>,
+    /// The loader builds it says it runs on.
+    pub loader_range: Option<String>,
+    /// `ok`, `bad`, or `unknown` when it does not say enough to tell.
+    pub verdict: &'static str,
+    /// Why not, in a sentence, when it is `bad`.
+    pub note: String,
+    /// It loads with a newer loader build than the one installed: the fix
+    /// is updating the loader, not the mod.
+    pub needs_newer_loader: bool,
+}
+
+/// A library a game or its mods need, that a profile can be given in one
+/// click: Fabric API for Fabric, Quilted Fabric API for Quilt, and the
+/// libraries most mods lean on.
+#[derive(Debug, Clone, Serialize)]
+pub struct Library {
+    /// What it is added as, e.g. `modrinth:fabric-api`.
+    pub id: String,
+    pub name: String,
+    /// Already in the profile.
+    pub present: bool,
+    /// In the profile, but its downloaded build will not load here (built
+    /// for another game version, say): why, and which mod to fetch afresh.
+    pub stale: Option<String>,
+    pub stale_id: Option<ModId>,
+    /// Mods in the profile that will not load without it.
+    pub needed_by: Vec<ModId>,
+    /// The loader all but requires it, whatever the mods say.
+    pub essential: bool,
+    /// One line on what it is.
+    pub why: String,
+}
+
+/// Libraries known by what mods call them, with the Modrinth project that
+/// provides them. A need is matched loosely (see `normal`); Fabric API's
+/// fifty-odd modules (`fabric-rendering-v1`) all lead to Fabric API.
+const LIBRARIES: &[(&[&str], &str, &str, &str)] = &[
+    (&["fabric", "fabricapi"], "modrinth:fabric-api", "Fabric API", "The hooks nearly every Fabric mod is built on."),
+    (&["qsl", "quiltedfabricapi", "quiltstandardlibraries"], "modrinth:qsl", "Quilted Fabric API",
+        "Quilt's version of Fabric API, which Fabric mods on Quilt need."),
+    (&["fabriclanguagekotlin"], "modrinth:fabric-language-kotlin", "Fabric Language Kotlin", "Lets mods written in Kotlin run on Fabric."),
+    (&["kotlinforforge"], "modrinth:kotlin-for-forge", "Kotlin for Forge", "Lets mods written in Kotlin run on Forge and NeoForge."),
+    (&["architectury"], "modrinth:architectury-api", "Architectury API", "A library for mods that ship on several loaders."),
+    (&["clothconfig", "clothconfig2"], "modrinth:cloth-config", "Cloth Config API", "Settings screens for many mods."),
+    (&["yetanotherconfiglib", "yetanotherconfiglibv3", "yacl"], "modrinth:yacl", "YetAnotherConfigLib", "Settings screens for many mods."),
+    (&["owo", "owolib"], "modrinth:owo-lib", "oωo", "A library used by Wisp Forest mods."),
+    (&["geckolib", "geckolib3"], "modrinth:geckolib", "GeckoLib", "Animated models for mobs and items."),
+    (&["balm"], "modrinth:balm", "Balm", "A library for BlayTheNinth's mods."),
+    (&["forgeconfigapiport"], "modrinth:forge-config-api-port", "Forge Config API Port", "Forge's settings system, for mods on other loaders."),
+    (&["modmenu"], "modrinth:modmenu", "Mod Menu", "A mods list in the game's menu."),
+];
+
+/// The library that answers a need, if it is one Modifile knows.
+fn library_for(need: &str, loader: Option<&str>) -> Option<usize> {
+    let n = normal(need);
+    // `fabric-rendering-v1`, `fabric-api-base`: modules of Fabric API. On
+    // Quilt they come from Quilted Fabric API instead.
+    if n.starts_with("fabric") && !n.starts_with("fabriclanguage") {
+        return LIBRARIES
+            .iter()
+            .position(|(_, id, _, _)| *id == if loader == Some("quilt") { "modrinth:qsl" } else { "modrinth:fabric-api" });
+    }
+    LIBRARIES.iter().position(|(names, ..)| names.iter().any(|x| *x == n))
+}
+
+/// Whether a mod built for `built` loads on a profile using `profile_loader`
+/// for Minecraft `game`: `Err` with the reason when it does not.
+fn loader_fits(built: &str, profile_loader: Option<&str>, game: Option<&str>) -> std::result::Result<(), String> {
+    let name = |l: &str| match l {
+        "fabric" => "Fabric",
+        "quilt" => "Quilt",
+        "forge" => "Forge",
+        "neoforge" => "NeoForge",
+        other => other,
+    }
+    .to_string();
+    match (profile_loader, built) {
+        (None, b) => Err(format!("built for {}, and this profile has no mod loader", name(b))),
+        (Some(p), b) if p == b => Ok(()),
+        // Quilt loads Fabric mods.
+        (Some("quilt"), "fabric") => Ok(()),
+        // On 1.20.1 NeoForge was still Forge underneath and loads its mods.
+        (Some("neoforge"), "forge") if game == Some("1.20.1") => Ok(()),
+        (Some(p), b) => Err(format!("built for {}, not {}", name(b), name(p))),
+    }
+}
+
 /// A mod that would stop loading if some others were removed or turned off.
 #[derive(Debug, Clone, Serialize)]
 pub struct Broken {
@@ -191,7 +287,126 @@ impl Engine {
     /// Duplicates and unmet requirements in a profile. Empty for a game whose
     /// mods do not describe themselves.
     pub fn health(&self, pack: &CompiledPack, profile: &Profile, lock: &Lock) -> Health {
-        let metas = self.mod_metas(profile, lock);
+        self.health_with(pack, profile, &self.mod_metas(profile, lock))
+    }
+
+    /// What each downloaded mod's own file says it was built for, and
+    /// whether this profile's loader, game version and installed loader
+    /// build (`loader_version`) can load it.
+    pub fn fit_with(&self, profile: &Profile, metas: &Metas, loader_version: Option<&str>) -> Vec<Fit> {
+        let game = profile.game_version.as_deref();
+        let loader = profile.loader.as_deref();
+        let mut out = Vec::new();
+        for entry in profile.mods.iter().filter(|m| m.enabled) {
+            let Some(meta) = metas.get(&entry.id).and_then(|m| m.first()) else { continue };
+            if meta.loader.is_empty() {
+                continue;
+            }
+            let mut fit = Fit {
+                id: entry.id.clone(),
+                loader: meta.loader.clone(),
+                minecraft: meta.minecraft.clone(),
+                loader_range: meta.loader_range.clone(),
+                verdict: "unknown",
+                note: String::new(),
+                needs_newer_loader: false,
+            };
+            if let Err(why) = loader_fits(&meta.loader, loader, game) {
+                fit.verdict = "bad";
+                fit.note = why;
+                out.push(fit);
+                continue;
+            }
+            fit.verdict = "ok";
+            if let (Some(have), Some(range)) = (game, &meta.minecraft) {
+                if modmeta::in_range(have, range) == Some(false) {
+                    fit.verdict = "bad";
+                    fit.note = format!("made for Minecraft {range}, and this profile is {have}");
+                }
+            }
+            // A loader build is numbered by its own loader, so only a mod
+            // written for the profile's loader can be held to it.
+            if fit.verdict == "ok" && loader == Some(meta.loader.as_str()) {
+                if let (Some(have), Some(range)) = (loader_version, &meta.loader_range) {
+                    if modmeta::in_range(have, range) == Some(false) {
+                        fit.verdict = "bad";
+                        fit.needs_newer_loader = true;
+                        fit.note = format!("needs loader build {range}, and {have} is installed");
+                    }
+                }
+            }
+            out.push(fit);
+        }
+        out
+    }
+
+    /// The libraries worth offering this profile: the one its loader all but
+    /// requires (Fabric API for Fabric), and any its mods need that nothing
+    /// in it provides. `fits` (from `fit_with`) says whether a library that is
+    /// there is a build that loads.
+    pub fn libraries_with(&self, pack: &CompiledPack, profile: &Profile, metas: &Metas, fits: &[Fit]) -> Vec<Library> {
+        let loader = profile.loader.as_deref();
+        let mut needed: BTreeMap<usize, Vec<ModId>> = BTreeMap::new();
+        let none = BTreeSet::new();
+        for (side, targets) in sides(pack) {
+            let here = Side::new(side, &targets, profile, metas, &none);
+            for (entry, _, need) in here.unmet() {
+                if let Some(at) = library_for(&need, loader) {
+                    let ids = needed.entry(at).or_default();
+                    if !ids.contains(&entry.id) {
+                        ids.push(entry.id.clone());
+                    }
+                }
+            }
+        }
+        let essential = match loader {
+            Some("fabric") => Some("modrinth:fabric-api"),
+            Some("quilt") => Some("modrinth:qsl"),
+            _ => None,
+        };
+        // The profile's copy of a library, if it has one.
+        let copy = |at: usize| {
+            let (names, id, _, _) = LIBRARIES[at];
+            let slug = id.trim_start_matches("modrinth:");
+            // Modrinth's own ids for the two a modpack names that way.
+            let known = match slug {
+                "fabric-api" => "P7dR8mSH",
+                "qsl" => "qvIfYCYJ",
+                _ => "",
+            };
+            profile.mods.iter().filter(|m| m.enabled).find(|m| {
+                (m.id.kind == SourceKind::Modrinth
+                    && (m.id.repo.eq_ignore_ascii_case(slug) || m.id.repo == known))
+                    || metas.get(&m.id).is_some_and(|ms| {
+                        ms.iter().flat_map(|x| x.answers_to()).any(|a| names.contains(&normal(a).as_str()))
+                    })
+            })
+        };
+        let mut out = Vec::new();
+        for (at, (_, id, name, why)) in LIBRARIES.iter().enumerate() {
+            let is_essential = essential == Some(*id);
+            let needed_by = needed.remove(&at).unwrap_or_default();
+            let have = copy(at);
+            let stale = have.and_then(|m| fits.iter().find(|f| f.id == m.id && f.verdict == "bad"));
+            if !is_essential && needed_by.is_empty() && stale.is_none() {
+                continue;
+            }
+            out.push(Library {
+                id: id.to_string(),
+                name: name.to_string(),
+                present: have.is_some(),
+                stale: stale.map(|f| f.note.clone()),
+                stale_id: stale.map(|f| f.id.clone()),
+                needed_by,
+                essential: is_essential,
+                why: why.to_string(),
+            });
+        }
+        out
+    }
+
+    /// Duplicates and unmet requirements, from descriptions already read.
+    pub fn health_with(&self, pack: &CompiledPack, profile: &Profile, metas: &Metas) -> Health {
         if metas.is_empty() {
             return Health::default();
         }
@@ -396,5 +611,34 @@ impl Engine {
             .map(|s| crate::source::plain(s))
             .filter(|p| p.len() >= 3 && !p.chars().all(|c| c.is_ascii_digit()))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mod_loads_on_its_own_loader_and_the_ones_that_read_it() {
+        assert!(loader_fits("fabric", Some("fabric"), Some("1.21.1")).is_ok());
+        assert!(loader_fits("fabric", Some("quilt"), Some("1.21.1")).is_ok());
+        assert!(loader_fits("forge", Some("neoforge"), Some("1.20.1")).is_ok());
+        assert_eq!(
+            loader_fits("forge", Some("neoforge"), Some("1.21.1")),
+            Err("built for Forge, not NeoForge".to_string())
+        );
+        assert!(loader_fits("quilt", Some("fabric"), None).is_err());
+        assert!(loader_fits("fabric", None, None).is_err());
+    }
+
+    #[test]
+    fn fabric_modules_lead_to_fabric_api_or_its_quilt_build() {
+        let id = |need: &str, loader: &str| library_for(need, Some(loader)).map(|at| LIBRARIES[at].1);
+        assert_eq!(id("fabric-api", "fabric"), Some("modrinth:fabric-api"));
+        assert_eq!(id("fabric-rendering-v1", "fabric"), Some("modrinth:fabric-api"));
+        assert_eq!(id("fabric_api", "quilt"), Some("modrinth:qsl"));
+        assert_eq!(id("fabric-language-kotlin", "fabric"), Some("modrinth:fabric-language-kotlin"));
+        assert_eq!(id("cloth-config", "forge"), Some("modrinth:cloth-config"));
+        assert_eq!(id("some-unknown-mod", "fabric"), None);
     }
 }
