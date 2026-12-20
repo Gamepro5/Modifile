@@ -34,7 +34,7 @@
     contextMenu(e, [
       { label: "Open", icon: "layers", run: () => open() },
       { label: "Play", icon: "play", disabled: !game.instanced, run: play },
-      { label: "Check for updates", icon: "refresh", run: () => go({ page: "profile", game: game.id, name: profile.name, download: true }) },
+      { label: "Check mod versions", icon: "refresh", run: () => go({ page: "profile", game: game.id, name: profile.name, download: true }) },
       null,
       { label: "Add mods", icon: "plus", run: () => open("add") },
       { label: "Installs and servers", icon: "folder", run: () => open("installs") },

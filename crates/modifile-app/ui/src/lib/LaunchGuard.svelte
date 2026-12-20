@@ -49,6 +49,22 @@
       busy = false;
     }
   }
+
+  /// Keep them where they are and stop asking: for things put there on
+  /// purpose, like a resource pack no site knows. Not offered when a mod
+  /// wrote any of them while the game ran.
+  async function leave() {
+    busy = true;
+    try {
+      for (const site of sites) {
+        const rels = site.items.map((i) => i.rel);
+        if (await run(`guard-${game}`, "Leaving them", () => api.leaveForeign(game, name, site.target, rels, true)) === undefined) return;
+      }
+      onplay(false);
+    } finally {
+      busy = false;
+    }
+  }
 </script>
 
 <Modal title={injected.length ? "A mod added files to your mods folder" : "Files that aren't part of this profile"} {onclose} width={760} backdropCloses={false}>
@@ -103,6 +119,9 @@
   <div class="choices small">
     <div><b>Move them out:</b> into Modifile's data folder, never deleted, so the game starts with only this profile's mods.</div>
     <div><b>Keep them:</b> they become part of the profile. Only if you put them there yourself and know what they are.</div>
+    {#if !injected.length}
+      <div><b>Leave them:</b> nothing moves, and you won't be asked about these again. The Installs tab can undo that.</div>
+    {/if}
   </div>
   {#if suspects.length}
     <p class="small muted">To stop it happening again, turn the setting off in that mod's settings, or remove the mod.</p>
@@ -111,6 +130,7 @@
   {#snippet footer()}
     <button class="ghost" onclick={onclose} disabled={busy}>Don't start</button>
     <span class="grow"></span>
+    {#if !injected.length}<button onclick={leave} disabled={busy}>Leave them and play</button>{/if}
     <button onclick={() => resolve(true)} disabled={busy}>Keep them and play</button>
     <button class="primary" onclick={() => resolve(false)} disabled={busy}>
       {#if busy}<div class="spinner"></div>{:else}<Icon name="upload" size={18} />{/if}Move them out and play

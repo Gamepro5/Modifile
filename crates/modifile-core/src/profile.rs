@@ -102,6 +102,13 @@ pub struct Profile {
     /// How the game is started for this profile.
     #[serde(default, skip_serializing_if = "LaunchOptions::is_empty")]
     pub launch: LaunchOptions,
+    /// Things in this profile's mod folders that it did not put there and
+    /// that the user chose to leave where they are (a resource pack no site
+    /// knows, say), by target id and then path under the target's folder.
+    /// They are not reported again, unless something new turns up inside
+    /// one while the game runs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub left_alone: BTreeMap<String, std::collections::BTreeSet<String>>,
     /// Obsolete, and read only so an older profile still loads.
     ///
     /// Play used to install into the game folder and undo it afterwards, which
@@ -250,6 +257,11 @@ pub struct ModEntry {
     /// be recognised as one — and offered for removal rather than removed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub dependency: bool,
+    /// Switched off by a change of game version or loader because it had no
+    /// build for the new one. Turned back on by itself once a later check
+    /// finds a build; turning it on by hand clears this too.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub parked: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -355,6 +367,7 @@ impl ModEntry {
             from_pack: false,
             required_by: Vec::new(),
             dependency: false,
+            parked: false,
         }
     }
 
@@ -382,6 +395,7 @@ impl Profile {
             installs: BTreeMap::new(),
             origin: None,
             launch: LaunchOptions::default(),
+            left_alone: BTreeMap::new(),
             revert_on_exit: false,
         }
     }

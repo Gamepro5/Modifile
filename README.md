@@ -265,7 +265,7 @@ CurseForge didn't manage get the usual
 1. Pick your game from the rail down the left, or the **Choose a game** grid.
 2. **＋ New profile**, or **Import…** to start from someone else's: pick where
    it comes from (a store, an r2modman code, a file, a `.mfpack`, another app).
-3. **Browse mods** to search, or paste a link. **Check for updates** downloads
+3. **Browse mods** to search, or paste a link. **Check mod versions** downloads
    them; **Activate** puts them in the game.
 4. Launch the game however you normally do, or press **▶ Play**, which gives
    the profile its own folder and leaves your install untouched.
@@ -317,7 +317,9 @@ Profiles that already existed are moved into their game's directory
 automatically on first run, with their versions and saved settings.
 
 **Updates are per profile.** `modifile update <profile>` touches that profile
-and nothing else; in the GUI, *Check for updates* does the profile on screen.
+and nothing else; in the GUI, *Check mod versions* does the profile on screen. After the
+profile moves to another game version or loader, it also offers each mod's
+build for the new one, even when that build is older than what you have.
 Updating everything is a separate, explicit thing (`modifile update --all`, or
 *Check every game for updates* on the all-games page), because it downloads a
 lot and changes profiles you were not looking at.
@@ -710,7 +712,7 @@ a held mod, and says which ones have been overtaken:
 ```
 
 The GUI marks those mods `held at 0.9.9.15 · 0.9.9.21 out`, and its update button
-reads **Download these versions** rather than *Check for updates* when every mod
+reads **Download these versions** rather than *Check mod versions* when every mod
 in the profile is held, because that is what pressing it does.
 
 Moving one, or all of them:

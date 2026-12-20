@@ -10,12 +10,15 @@
     game,
     onchange,
     onactivate,
+    onloader,
   }: {
     view: ProfileView;
     game: GameView;
     onchange: () => void;
     /// Activate through the profile page, which asks what needs asking first.
     onactivate: () => void;
+    /// Open the Mod loader tab.
+    onloader?: () => void;
   } = $props();
 
   let setup = $state(false);
@@ -28,11 +31,9 @@
     memory = server?.server?.memory_mb ?? view.memory?.mb ?? 4096;
   });
 
-  async function installLoader(site: SiteView) {
-    const done = await run(`loader-${key}-${site.target_id}`, `Installing ${loaderName(view.loader)}`, () =>
-      api.installLoader(view.game, view.name, site.target_id),
-    );
-    if (done) toast("good", `Installed ${done}`);
+  /// Report files that were left alone again, the next time they are found.
+  async function unleave(target: string, rels: string[]) {
+    await run(`leave-${key}`, "Saving", () => api.leaveForeign(view.game, view.name, target, rels, false));
     onchange();
   }
   async function setMode(site: SiteView, mode: "own" | "shared") {
@@ -118,24 +119,22 @@
       </div>
 
       {#if site.loader}
-        <div class="loader notice" class:good={site.loader.state === "installed"} class:warn={site.loader.state !== "installed" && site.loader.state !== "manual"}>
-          <Icon name={site.loader.state === "installed" ? "check" : "alert"} />
-          <div class="grow col" style="gap:3px">
-            <b>{site.loader.text}</b>
-            {#if site.loader.state === "missing" && site.loader_in_profile}
-              <span class="small">A mod in this profile installs it along with the others, so there is nothing to do.</span>
-            {:else if site.loader.state === "missing"}
-              <span class="small">Mods install, but the game ignores them until the loader is there.
-                {#if view.loader === "forge" || view.loader === "neoforge"}Modifile runs the official installer with Java.{/if}</span>
-            {/if}
-          </div>
-          {#if site.loader.state !== "manual"}
-            <button class:primary={site.loader.state !== "installed"} onclick={() => installLoader(site)}
-              disabled={isBusy(`loader-${key}-${site.target_id}`)}>
-              {#if isBusy(`loader-${key}-${site.target_id}`)}<div class="spinner"></div>{/if}
-              {site.loader.state === "installed" ? "Reinstall" : `Install ${site.loader.name}`}
-            </button>
-          {/if}
+        {@const fine = site.loader.state === "installed" || (site.loader.state === "missing" && site.loader_in_profile)}
+        <div class="loader small" class:warn={!fine && site.loader.state !== "manual"}>
+          <Icon name={fine ? "check" : "alert"} size={18} />
+          <span class="grow">{site.loader.state === "missing" && site.loader_in_profile ? `${site.loader.name} comes with a mod in this profile` : site.loader.text}</span>
+          {#if onloader}<button class="small" class:primary={!fine} onclick={onloader}>Mod loader…</button>{/if}
+        </div>
+      {/if}
+
+      {#if view.left_alone.some((l) => l.target === site.target_id)}
+        {@const mine = view.left_alone.filter((l) => l.target === site.target_id)}
+        <div class="loader small">
+          <Icon name="file" size={18} />
+          <span class="grow ellipsis" title={mine.map((l) => l.rel).join("\n")}>
+            Left alone: {mine.map((l) => l.rel.split("/").pop()).join(", ")}
+          </span>
+          <button class="small ghost" onclick={() => unleave(site.target_id, mine.map((l) => l.rel))}>Ask about them again</button>
         </div>
       {/if}
 
@@ -229,5 +228,12 @@
   .mode.on { border-color: var(--accent); background: rgba(91, 140, 255, 0.08); }
   .kv { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 10px 15px; align-items: center; }
   .kv > span:nth-child(odd) { color: var(--muted); font-size: 15px; }
-  .loader { align-items: center; }
+  .loader {
+    display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: var(--radius-sm);
+    background: var(--panel); border: 1px solid var(--line);
+  }
+  .loader.warn { background: var(--warn-dim); border-color: #5a4a22; }
+  .loader :global(svg) { flex: none; color: var(--muted); }
+  .loader.warn :global(svg) { color: var(--warn); }
+  .loader button { flex: none; }
 </style>

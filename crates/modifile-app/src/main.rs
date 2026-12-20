@@ -444,6 +444,16 @@ struct ModRow {
     manual: bool,
     prerelease: bool,
     web_url: String,
+    /// Switched off by a change of game version or loader, waiting for a build.
+    parked: bool,
+}
+
+/// Something in a mod folder the user chose to leave where it is.
+#[derive(Serialize)]
+struct LeftAloneView {
+    target: String,
+    target_name: String,
+    rel: String,
 }
 
 #[derive(Serialize)]
@@ -473,6 +483,17 @@ struct ProfileView {
     /// Whether this game can be started from here at all (else the launch
     /// settings have nothing to apply to).
     launchable: bool,
+    /// The game loads mods through a loader (Fabric, BepInEx…), so the
+    /// profile has a Mod loader tab.
+    has_loader: bool,
+    /// The profile's loader as its pack names it, when one is chosen.
+    loader_name: Option<String>,
+    /// How it is installed: `meta` (Fabric, Quilt), `archive` (BepInEx),
+    /// `installer` (Forge, NeoForge), or `manual`.
+    loader_kind: Option<&'static str>,
+    /// The loader's own site.
+    loader_page: Option<String>,
+    left_alone: Vec<LeftAloneView>,
 }
 
 fn origin_view(profile: &Profile) -> Option<OriginView> {
@@ -818,10 +839,30 @@ async fn profile_view(state: State<'_, App>, game: String, name: String) -> Res<
                 manual: m.manual,
                 prerelease: m.prerelease,
                 web_url: m.id.web_url_in(pack.pack.search.thunderstore_community.as_deref()),
+                parked: m.parked,
             }
         })
         .collect();
     let missing = mods.iter().filter(|m| m.enabled && !m.downloaded).count();
+
+    let minecraft = pack.pack.versions.catalog.as_deref() == Some("minecraft");
+    let loader_def = match profile.loader.as_deref() {
+        Some(id) => pack.loader(id),
+        None if pack.pack.loaders.len() == 1 => pack.pack.loaders.first(),
+        None => None,
+    };
+    let left_alone = profile
+        .left_alone
+        .iter()
+        .flat_map(|(target, rels)| {
+            let target_name = pack.target(target).map(|t| t.name.clone()).unwrap_or_else(|| target.clone());
+            rels.iter().map(move |rel| LeftAloneView {
+                target: target.clone(),
+                target_name: target_name.clone(),
+                rel: rel.clone(),
+            })
+        })
+        .collect();
 
     Ok(ProfileView {
         icon: modifile_core::icon::data_url(&state.paths, &profile.id()),
@@ -844,6 +885,17 @@ async fn profile_view(state: State<'_, App>, game: String, name: String) -> Res<
         memory: engine.launch_memory(pack, &profile),
         launch_args: profile.launch.args.clone(),
         launchable: pack.pack.instance.is_some(),
+        has_loader: !pack.pack.loaders.is_empty(),
+        loader_name: loader_def.map(|d| d.name.clone()),
+        loader_kind: loader_def.map(|d| match d.kind {
+            modifile_core::pack::LoaderKind::FabricMeta => "meta",
+            modifile_core::pack::LoaderKind::Archive => "archive",
+            // Modifile runs Forge's and NeoForge's installers itself.
+            modifile_core::pack::LoaderKind::Installer if minecraft => "installer",
+            modifile_core::pack::LoaderKind::Installer => "manual",
+        }),
+        loader_page: loader_def.map(|d| d.page.clone()).filter(|p| !p.is_empty()),
+        left_alone,
         name: profile.name.clone(),
         game: profile.game.clone(),
         game_version: profile.game_version.clone(),
@@ -1029,8 +1081,9 @@ async fn check_compat(
 }
 
 /// Change a profile's game version and loader. Mods without a build for the
-/// new combination are disabled; everything else moves to its new build on
-/// the next download.
+/// new combination are switched off (parked) until they have one; nothing is
+/// downloaded or replaced, because the window opens Check mod versions next,
+/// which offers each mod's build for the new combination to take.
 #[tauri::command(rename_all = "snake_case")]
 async fn apply_versions(
     app: AppHandle,
@@ -1040,23 +1093,26 @@ async fn apply_versions(
     game_version: Option<String>,
     loader: Option<String>,
     loader_version: Option<String>,
-    compat: Vec<serde_json::Value>,
 ) -> Res<Vec<String>> {
+    let loader = loader.filter(|l| l != "vanilla");
+    let profile = load_profile(&state.paths, &game, &name)?;
+    {
+        let engine = state.engine.read().await;
+        refuse_while_running(&engine, pack_of(&engine, &game)?, &profile)?;
+    }
+    // Which mods have a build for the new combination, asked here so the
+    // switch is one press. Off the window's thread: it asks every mod's site.
+    let (gv, ld, g) = (game_version.clone(), loader.clone(), game.clone());
+    let checked = profile.clone();
+    let compat = off_thread(state.engine.clone(), move |engine| async move {
+        let engine = engine.read().await;
+        let pack = pack_of(&engine, &g)?;
+        Ok(engine.check_compat(pack, &checked, gv, ld).await)
+    })
+    .await?;
     let engine = state.engine.read().await;
-    let mut profile = load_profile(&state.paths, &game, &name)?;
-    let compat: Vec<modifile_core::resolve::Compat> = compat
-        .into_iter()
-        .filter_map(|c| {
-            Some(modifile_core::resolve::Compat {
-                id: c.get("id")?.as_str()?.parse().ok()?,
-                version: None,
-                current: None,
-                ok: c.get("ok")?.as_bool()?,
-                note: String::new(),
-            })
-        })
-        .collect();
-    let disabled = engine.retarget(&mut profile, game_version, loader.filter(|l| l != "vanilla"), &compat);
+    let mut profile = profile;
+    let disabled = engine.retarget(&mut profile, game_version, loader, &compat);
     profile.loader_version = loader_version.filter(|v| !v.is_empty());
     save_profile(&state.paths, &profile)?;
     say(
@@ -1102,6 +1158,100 @@ async fn install_loader(app: AppHandle, state: State<'_, App>, game: String, nam
     let done = engine.install_loader(pack, &profile, &root).await.map_err(err)?;
     say(&app, "good", format!("Installed {done}."));
     Ok(done)
+}
+
+/// Every build of the profile's loader for its game version, newest first,
+/// shaped like a mod's versions so the window shows them the same way.
+#[tauri::command(rename_all = "snake_case")]
+async fn loader_versions(state: State<'_, App>, game: String, name: String) -> Res<Vec<VersionRow>> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let profile = load_profile(&state.paths, &game, &name)?;
+    Ok(engine
+        .loader_versions(pack, &profile)
+        .await
+        .map_err(err)?
+        .into_iter()
+        .map(|v| VersionRow {
+            installable: v.asset.is_some(),
+            tag: v.tag,
+            name: v.name,
+            published_at: v.published_at,
+            prerelease: v.prerelease,
+            asset: v.asset,
+            size: v.size,
+        })
+        .collect())
+}
+
+/// Hold the loader at a build (`None` follows the newest stable one) and
+/// install it into every client this profile has a game folder for. A
+/// dedicated server is rebuilt from its own card, which knows its memory and
+/// EULA. Returns what was installed, one line per client.
+#[tauri::command(rename_all = "snake_case")]
+async fn use_loader_build(
+    app: AppHandle,
+    state: State<'_, App>,
+    game: String,
+    name: String,
+    version: Option<String>,
+) -> Res<Vec<String>> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let mut profile = load_profile(&state.paths, &game, &name)?;
+    refuse_while_running(&engine, pack, &profile)?;
+    profile.loader_version = version.filter(|v| !v.trim().is_empty());
+    save_profile(&state.paths, &profile)?;
+    let mut done = Vec::new();
+    for site in engine.sites(pack, &profile) {
+        if site.target.standalone {
+            continue;
+        }
+        let root = if site.is_own() && site.target.kind == TargetKind::Client {
+            site.game_root.clone()
+        } else {
+            site.dir.clone()
+        };
+        let Some(root) = root else { continue };
+        if !engine
+            .loader_state(pack, &profile, &root)
+            .is_some_and(|(def, _)| def.applies_to(&site.target.id))
+        {
+            continue;
+        }
+        say(&app, "info", format!("Installing the loader for {}…", site.target.name));
+        let installed = engine.install_loader(pack, &profile, &root).await.map_err(err)?;
+        say(&app, "good", format!("Installed {installed}."));
+        done.push(installed);
+    }
+    Ok(done)
+}
+
+/// Turn parked mods (switched off by a version change) back on where a build
+/// for the profile's game version and loader exists now.
+#[tauri::command(rename_all = "snake_case")]
+async fn unpark(app: AppHandle, state: State<'_, App>, game: String, name: String) -> Res<Vec<String>> {
+    let profile = load_profile(&state.paths, &game, &name)?;
+    let paths = state.paths.clone();
+    let back = off_thread(state.engine.clone(), move |engine| async move {
+        let engine = engine.read().await;
+        let pack = pack_of(&engine, &game)?;
+        let mut profile = profile;
+        refuse_while_running(&engine, pack, &profile)?;
+        let lock_path = paths.lock_file(&profile.id());
+        let mut lock = Lock::load(&lock_path).map_err(err)?;
+        let back = engine.unpark(pack, &mut profile, &mut lock).await;
+        if !back.is_empty() {
+            save_profile(&paths, &profile)?;
+            lock.save(&lock_path).map_err(err)?;
+        }
+        Ok(back.iter().map(|b| b.to_string()).collect::<Vec<_>>())
+    })
+    .await?;
+    if !back.is_empty() {
+        say(&app, "good", format!("Turned {} mod(s) back on: they have a build now.", back.len()));
+    }
+    Ok(back)
 }
 
 // ---------------------------------------------------------------------------
@@ -1222,12 +1372,26 @@ async fn set_enabled(app: AppHandle, state: State<'_, App>, game: String, name: 
     let engine = state.engine.read().await;
     let mut profile = load_profile(&state.paths, &game, &name)?;
     refuse_while_running(&engine, pack_of(&engine, &game)?, &profile)?;
+    let mut stale = Vec::new();
     for entry in &mut profile.mods {
         if ids.contains(&entry.id.to_string()) {
+            // A parked mod's download, if it has one, is its build for the
+            // version the profile was on before: fetch it afresh.
+            if enabled && entry.parked {
+                stale.push(entry.id.clone());
+            }
             entry.enabled = enabled;
+            // Either way the user has decided; it no longer waits for a build.
+            entry.parked = false;
         }
     }
     save_profile(&state.paths, &profile)?;
+    if !stale.is_empty() {
+        let lock_path = state.paths.lock_file(&profile.id());
+        let mut lock = Lock::load(&lock_path).map_err(err)?;
+        lock.mods.retain(|l| !stale.contains(&l.id));
+        lock.save(&lock_path).map_err(err)?;
+    }
     apply_own(&app, &engine, &state.paths, &game, &name);
     Ok(())
 }
@@ -1359,9 +1523,14 @@ struct UpdateRow {
     published_at: String,
     held: bool,
     prerelease: bool,
+    /// The installed build is for another game version or loader.
+    retarget: bool,
+    /// The build offered is older than the installed one.
+    older: bool,
 }
 
-/// What could be updated, without changing anything.
+/// Which builds mods could move to (newer ones, or the ones for the
+/// profile's game version and loader), without changing anything.
 #[tauri::command(rename_all = "snake_case")]
 async fn check_updates(state: State<'_, App>, game: String, name: String) -> Res<Vec<UpdateRow>> {
     let profile = load_profile(&state.paths, &game, &name)?;
@@ -1379,6 +1548,8 @@ async fn check_updates(state: State<'_, App>, game: String, name: String) -> Res
                 published_at: a.published_at,
                 held: a.held,
                 prerelease: a.prerelease,
+                retarget: a.retarget,
+                older: a.older,
             })
             .collect())
     })
@@ -2068,6 +2239,15 @@ struct HealthView {
     /// this, a profile with a folder of its own was never looked at, so a
     /// jar left behind (or dropped in by another mod) stayed there unseen.
     strays: Vec<ForeignSite>,
+    /// What each downloaded mod's own file says it was built for, and
+    /// whether this profile can load it.
+    fit: Vec<modifile_core::health::Fit>,
+    /// Libraries to offer: the loader's essential one (Fabric API) and any
+    /// the mods need that nothing provides.
+    libraries: Vec<modifile_core::health::Library>,
+    /// The loader build installed for the client, when known; what `fit`
+    /// held the mods' loader requirements to.
+    loader_installed: Option<String>,
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -2076,9 +2256,49 @@ async fn profile_health(state: State<'_, App>, game: String, name: String) -> Re
     let pack = pack_of(&engine, &game)?;
     let profile = load_profile(&state.paths, &game, &name)?;
     let lock = Lock::load(&state.paths.lock_file(&profile.id())).map_err(err)?;
-    let health = engine.health(pack, &profile, &lock);
+    let metas = engine.mod_metas(&profile, &lock);
+    let health = engine.health_with(pack, &profile, &metas);
     let strays = strays(&engine, pack, &profile, &lock, None);
-    Ok(HealthView { duplicates: health.duplicates, missing: health.missing, strays })
+    // The build actually installed is what the game runs; the held one
+    // stands in when the client's folder is not there to look at.
+    let loader_installed = engine
+        .installed_loader_version(pack, &profile)
+        .or_else(|| profile.loader_version.clone());
+    let fit = engine.fit_with(&profile, &metas, loader_installed.as_deref());
+    let libraries = engine.libraries_with(pack, &profile, &metas, &fit);
+    Ok(HealthView {
+        duplicates: health.duplicates,
+        missing: health.missing,
+        strays,
+        fit,
+        libraries,
+        loader_installed,
+    })
+}
+
+/// Leave items in a mod folder where they are and stop reporting them, or
+/// (`leave` false) report them again.
+#[tauri::command(rename_all = "snake_case")]
+async fn leave_foreign(
+    state: State<'_, App>,
+    game: String,
+    name: String,
+    target: String,
+    rels: Vec<String>,
+    leave: bool,
+) -> Res<()> {
+    let engine = state.engine.read().await;
+    let pack = pack_of(&engine, &game)?;
+    let mut profile = load_profile(&state.paths, &game, &name)?;
+    let site = engine
+        .site(pack, &profile, &target)
+        .ok_or("that target is not part of this profile")?;
+    let root = site.dir.clone().ok_or("the game folder was not found")?;
+    let target = site.target.clone();
+    engine
+        .leave_alone(&mut profile, &target, &root, &rels, leave)
+        .map_err(err)?;
+    save_profile(&state.paths, &profile)
 }
 
 /// Files in this profile's mod folders that are not the profile's: in its
@@ -3065,6 +3285,10 @@ fn main() {
             set_game_order,
             profile_running,
             profile_health,
+            leave_foreign,
+            loader_versions,
+            use_loader_build,
+            unpark,
             removal_impact,
             launch_check,
             other_profiles,

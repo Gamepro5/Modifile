@@ -14,7 +14,8 @@
 //!   instead, so the profile's own build goes in.
 //! - **set aside**: moved out of the game folder into Modifile's data folder,
 //!   never deleted, so a mistake is one move back.
-//! - **left alone**: the front end's choice; nothing here changes.
+//! - **left alone**: nothing moves, and the profile remembers the item in
+//!   `left_alone` so it is not reported again (see `Engine::leave_alone`).
 //!
 //! Files that are byte for byte the ones this profile installs are not
 //! reported at all — activation takes those over by itself (see
@@ -401,7 +402,62 @@ impl Engine {
                 .find(|(p, _)| *p == path || p.starts_with(path))
                 .map(|(_, (_, id))| id.to_string());
         }
-        Ok(items.into_values().collect())
+        // What the user chose to leave where it is, unless something was
+        // written into it while the game ran: that is still a mod at work.
+        let left = profile.left_alone.get(&target.id);
+        Ok(items
+            .into_values()
+            .filter(|i| !(left.is_some_and(|l| l.contains(&i.rel)) && !i.appeared_while_playing))
+            .collect())
+    }
+
+    /// Leave these items (paths under `root`, as `foreign_items` gives them)
+    /// where they are and stop reporting them, or, with `leave` false, start
+    /// reporting them again. The caller saves the profile.
+    ///
+    /// Leaving one also counts it as present at the last launch, so an item
+    /// that turned up while the game ran stops being reported as such: the
+    /// user has looked at it and said it stays.
+    pub fn leave_alone(
+        &self,
+        profile: &mut Profile,
+        target: &Target,
+        root: &Path,
+        rels: &[String],
+        leave: bool,
+    ) -> Result<()> {
+        let set = profile.left_alone.entry(target.id.clone()).or_default();
+        for rel in rels {
+            if leave {
+                set.insert(rel.clone());
+            } else {
+                set.remove(rel);
+            }
+        }
+        if set.is_empty() {
+            profile.left_alone.remove(&target.id);
+        }
+        if leave {
+            if let Some(mut snapshot) = self.launch_snapshot(profile, target, root) {
+                for rel in rels {
+                    let Ok(path) = safe_join(root, rel) else { continue };
+                    let mut files = Vec::new();
+                    if path.is_dir() {
+                        walk(&path, &mut files);
+                    } else if path.is_file() {
+                        files.push((path, 0));
+                    }
+                    for (file, _) in files {
+                        if let Ok(r) = file.strip_prefix(root) {
+                            snapshot.files.insert(rel_string(r));
+                        }
+                    }
+                }
+                let file = self.launch_snapshot_file(profile, target);
+                crate::paths::write_atomic(&file, &serde_json::to_vec(&(snapshot, root))?)?;
+            }
+        }
+        Ok(())
     }
 
     /// Move items out of the folder into Modifile's data folder. Returns
@@ -611,6 +667,44 @@ mod tests {
         assert!(caught.appeared_while_playing);
         assert_eq!(caught.suspect.as_deref(), Some("cozystudioscore"));
         assert_eq!(caught.evidence.as_deref(), Some("config/cozystudioscore/auto_ftb_mods.json"));
+
+        std::fs::remove_dir_all(&engine.paths.home).ok();
+    }
+
+    #[test]
+    fn what_you_leave_alone_stays_quiet_until_something_new_is_written_into_it() {
+        let engine = engine("leave");
+        let pack = engine.pack("minecraft").expect("minecraft pack").clone();
+        let target = pack.target("client").expect("client").clone();
+        let root = engine.paths.home.join("instance");
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        std::fs::write(root.join("mods/my-own.jar"), b"mine").unwrap();
+        let mut profile = Profile::new("main", "minecraft");
+        let lock = Lock::default();
+        let names = |p: &Profile| -> Vec<String> {
+            engine
+                .foreign_items(&pack, p, &lock, &target, &root)
+                .unwrap()
+                .into_iter()
+                .map(|i| i.name)
+                .collect()
+        };
+        assert_eq!(names(&profile), ["my-own.jar"]);
+
+        // A jar that arrived while the game ran, left alone on purpose.
+        engine.record_launch(&pack, &profile, &target, &root).unwrap();
+        std::fs::write(root.join("mods/arrived.jar"), b"new").unwrap();
+        let rels = vec!["mods/my-own.jar".to_string(), "mods/arrived.jar".to_string()];
+        engine.leave_alone(&mut profile, &target, &root, &rels, true).unwrap();
+        assert!(names(&profile).is_empty());
+
+        // Something else turns up while the game runs: that is still shown.
+        std::fs::write(root.join("mods/sneaky.jar"), b"sneaky").unwrap();
+        assert_eq!(names(&profile), ["sneaky.jar"]);
+
+        // And left-alone things can be asked about again.
+        engine.leave_alone(&mut profile, &target, &root, &rels[..1], false).unwrap();
+        assert_eq!(names(&profile), ["my-own.jar", "sneaky.jar"]);
 
         std::fs::remove_dir_all(&engine.paths.home).ok();
     }

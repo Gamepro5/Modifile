@@ -1,5 +1,7 @@
 <script lang="ts">
-  // Check for updates, then choose. Nothing is downloaded until "Update".
+  // Check mod versions, then choose. Lists newer builds, and, for mods whose
+  // build was made for another game version or loader, the one for this
+  // profile's (older, after a move back). Nothing is downloaded until "Apply".
   import { api, loaderName, type ProfileView, type Summary, type SyncResult, type UpdateRow } from "./api";
   import { ui, run, isBusy, clearProgress } from "./state.svelte";
   import ProgressBar from "./ProgressBar.svelte";
@@ -29,10 +31,13 @@
   $effect(() => {
     api.checkUpdates(view.game, view.name)
       .then((found) => {
-        rows = found.sort((a, b) => Number(a.held) - Number(b.held) || title(a.id).localeCompare(title(b.id)));
+        // Builds for the wrong version first: those are what keep the game
+        // from loading. Then ordinary updates, then held mods.
+        rows = found.sort((a, b) =>
+          Number(b.retarget) - Number(a.retarget) || Number(a.held) - Number(b.held) || title(a.id).localeCompare(title(b.id)));
         // Ordinary mods are ticked; a held one is held for a reason, so it
-        // only moves if someone ticks it.
-        picked = new Set(found.filter((r) => !r.held).map((r) => r.id));
+        // only moves if someone ticks it, unless its build won't load here.
+        picked = new Set(found.filter((r) => !r.held || r.retarget).map((r) => r.id));
       })
       .catch((e) => (error = String(e)));
   });
@@ -49,7 +54,7 @@
 
   async function apply() {
     const chosen = rows!.filter((r) => picked.has(r.id));
-    const result = await run(busyKey, `Updating ${chosen.length} mod(s)`, () =>
+    const result = await run(busyKey, `Changing ${chosen.length} mod(s)`, () =>
       api.applyUpdates(
         view.game,
         view.name,
@@ -62,9 +67,10 @@
   }
 </script>
 
-<Modal title="Updates for {view.name}" {onclose} width={850}>
+<Modal title="Mod versions for {view.name}" {onclose} width={850}>
   <p class="small muted">
-    Newest builds for <b>{loaderName(view.loader)} {view.game_version ?? ""}</b>. Nothing is downloaded until you
+    Builds for <b>{loaderName(view.loader)} {view.game_version ?? ""}</b>: newer ones, and for mods whose build was
+    made for another version, the one for this version, even when it is older. Nothing is downloaded until you
     choose. Held mods are listed but left unticked.
   </p>
 
@@ -73,7 +79,7 @@
   {:else if rows === null}
     <div class="row muted"><div class="spinner"></div>Checking {view.mods.filter((m) => m.enabled).length} mods…</div>
   {:else if rows.length === 0}
-    <div class="notice good"><Icon name="check" />Everything is up to date.</div>
+    <div class="notice good"><Icon name="check" />Every mod is on its newest build for {loaderName(view.loader)} {view.game_version ?? ""}.</div>
   {:else}
     <div class="head row small">
       <label class="check"><input type="checkbox" checked={all} onchange={toggleAll} /> {picked.size} of {rows.length} selected</label>
@@ -85,6 +91,8 @@
           <Thumb src={summaries[r.id]?.icon_url} label={title(r.id)} size={35} />
           <span class="grow col" style="gap:0;min-width:0">
             <span class="ellipsis"><b>{title(r.id)}</b>
+              {#if r.retarget}<span class="chip accent" title="What is installed was made for another game version or loader">for {view.game_version ?? loaderName(view.loader)}</span>{/if}
+              {#if r.older}<span class="chip warn" title="This build came out before the one installed">older</span>{/if}
               {#if r.held}<span class="chip warn">held</span>{/if}
               {#if r.prerelease}<span class="chip">beta</span>{/if}
             </span>
@@ -109,7 +117,7 @@
     {#if rows?.length}
       <button class="primary" disabled={!picked.size || isBusy(busyKey)} onclick={apply}>
         {#if isBusy(busyKey)}<div class="spinner"></div>{/if}
-        Update {picked.size} mod{picked.size === 1 ? "" : "s"}
+        Change {picked.size} mod{picked.size === 1 ? "" : "s"}
       </button>
     {/if}
   {/snippet}

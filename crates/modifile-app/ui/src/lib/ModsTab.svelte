@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { api, bytes, type Broken, type Health, type ModRow, type ProfileView, type Summary, type SyncResult, type VersionRow } from "./api";
+  import { api, bytes, loaderName, type Broken, type Fit, type Health, type ModRow, type ProfileView, type Summary, type SyncResult, type VersionRow } from "./api";
   import { run, toast, openLink, contextMenu, copyText, openImages, blockedByGame, actionFor, nexusPages, fetchFromNexus, isBusy, type Progress } from "./state.svelte";
   import ProgressBar from "./ProgressBar.svelte";
   import Modal from "./Modal.svelte";
   import Icon from "./Icon.svelte";
   import Thumb from "./Thumb.svelte";
+  import ForeignModal from "./ForeignModal.svelte";
 
   let {
     view,
@@ -16,6 +17,8 @@
     onchange,
     onadd,
     ondismiss,
+    onloader,
+    onupdates,
   }: {
     view: ProfileView;
     summaries: Record<string, Summary>;
@@ -26,6 +29,10 @@
     onchange: () => void;
     onadd: () => void;
     ondismiss: () => void;
+    /// Open the Mod loader tab, for a game that has one.
+    onloader?: () => void;
+    /// Open Check mod versions.
+    onupdates?: () => void;
   } = $props();
 
   type Filter = "all" | "pack" | "mine" | "libs" | "off" | "problems" | "updates";
@@ -54,13 +61,32 @@
     ),
   );
 
+  // What the mod files say is wrong with the profile: the same mod twice,
+  // requirements nothing provides, files in the mods folder that are not the
+  // profile's, and mods built for another loader or game version. Looked at
+  // again whenever the profile changes.
+  let health = $state<Health | null>(null);
+  $effect(() => {
+    const { game, name } = view;
+    void view.mods;
+    api.profileHealth(game, name).then((h) => (health = h)).catch(() => (health = null));
+  });
+  const fitOf = $derived(new Map((health?.fit ?? []).map((f) => [f.id, f])));
+  const wontLoad = (m: ModRow) => m.enabled && fitOf.get(m.id)?.verdict === "bad";
+  const badFits = $derived(view.mods.filter(wontLoad));
+  /// "Fabric · 1.21.x": what a mod's own file says it is for.
+  const builtFor = (f: Fit | undefined) =>
+    f ? [loaderName(f.loader), f.minecraft ? `MC ${f.minecraft}` : ""].filter(Boolean).join(" · ") : "";
+  /// The library that would satisfy a mod's missing requirement.
+  const libraryFor = (id: string) => health?.libraries.find((l) => !l.present && l.needed_by.includes(id));
+
   const counts = $derived({
     all: view.mods.length,
     pack: view.mods.filter((m) => m.from_pack).length,
     mine: view.mods.filter((m) => !m.from_pack && !m.dependency).length,
     libs: view.mods.filter((m) => m.dependency).length,
     off: view.mods.filter((m) => !m.enabled).length,
-    problems: view.mods.filter((m) => problem(m) || failedIds.has(m.id)).length,
+    problems: view.mods.filter((m) => problem(m) || failedIds.has(m.id) || wontLoad(m)).length,
     updates: view.mods.filter((m) => !!m.upstream).length,
   });
 
@@ -72,7 +98,7 @@
           case "mine": return !m.from_pack && !m.dependency;
           case "libs": return m.dependency;
           case "off": return !m.enabled;
-          case "problems": return problem(m) || failedIds.has(m.id);
+          case "problems": return problem(m) || failedIds.has(m.id) || wontLoad(m);
           case "updates": return !!m.upstream;
           default: return true;
         }
@@ -98,35 +124,36 @@
     selected = next;
   }
 
-  // What the mod files say is wrong with the profile: the same mod twice,
-  // requirements nothing provides, files in the mods folder that are not the
-  // profile's. Looked at again whenever the profile changes.
-  let health = $state<Health | null>(null);
-  $effect(() => {
-    const { game, name } = view;
-    void view.mods;
-    api.profileHealth(game, name).then((h) => (health = h)).catch(() => (health = null));
-  });
   const strayItems = $derived(health?.strays.flatMap((s) => s.items.map((i) => ({ site: s, item: i }))) ?? []);
   const injectedCount = $derived(strayItems.filter((s) => s.item.appeared_while_playing).length);
-  const problemCount = $derived((health?.duplicates.length ?? 0) + (health?.missing.length ?? 0) + strayItems.length);
+  const problemCount = $derived(
+    (health?.duplicates.length ?? 0) + (health?.missing.length ?? 0) + strayItems.length + (badFits.length ? 1 : 0),
+  );
   const nameOf = (id: string) => {
     const m = view.mods.find((x) => x.id === id);
     return m ? title(m) : id;
   };
 
-  async function resolveStrays(adopt: boolean) {
-    if (!health || blockedByGame(view.game, view.name)) return;
-    for (const site of health.strays) {
-      const rels = site.items.map((i) => i.rel);
-      const report = await run("mods-edit", adopt ? "Adding them to the profile" : "Moving them out", () =>
-        api.foreignResolve(view.game, view.name, site.target, rels, adopt),
-      );
-      if (!report) return;
-      if (!adopt) toast("good", `Moved ${rels.length} file(s) out of the mods folder into Modifile's data folder. Nothing was deleted.`, 9000);
-    }
+  /// The "Problems found" window, the same one Activate shows for files in
+  /// the folder, with the profile's other problems above them.
+  let showProblems = $state(false);
+  /// The window starts over (everything ticked) when the files change.
+  const strayKey = $derived(strayItems.map(({ site, item }) => `${site.target}/${item.rel}`).join("|"));
+  // Nothing left to show: close it.
+  $effect(() => {
+    if (showProblems && health && !problemCount) showProblems = false;
+  });
+
+  /// Mods a newer download would fix (built for another version or loader),
+  /// as opposed to ones waiting on a newer loader build.
+  const refetchable = $derived(badFits.filter((m) => !fitOf.get(m.id)?.needs_newer_loader).length);
+
+  async function addLibrary(id: string, label: string) {
+    if (blockedByGame(view.game, view.name)) return;
+    if (!(await run(`lib-${id}`, `Adding ${label}`, () => api.addMod(view.game, view.name, id)))) return;
+    toast("good", `Added ${label}. Downloading it now.`);
     onchange();
-    if (adopt) ondownload();
+    ondownload();
   }
 
   /// A removal or switch-off that would leave other mods without something
@@ -240,7 +267,7 @@
       toast("good", `Held at ${version}. Downloading it now.`);
       ondownload();
     } else {
-      toast("good", "Will follow the newest build from the next Check for updates.");
+      toast("good", "Will follow the newest build from the next Check mod versions.");
     }
   }
 
@@ -319,35 +346,25 @@
 
     {#if health && problemCount}
       <div class="problems" class:bad={injectedCount > 0}>
-        <div class="row"><Icon name="alert" size={20} /><b>{problemCount === 1 ? "1 problem" : `${problemCount} problems`} with this profile's mods</b></div>
+        <Icon name="alert" size={20} />
+        <b class="grow">{problemCount === 1 ? "1 problem found" : `${problemCount} problems found`}{injectedCount
+          ? `, including ${injectedCount === 1 ? "a file" : `${injectedCount} files`} a mod added while the game ran` : ""}</b>
+        <button class="small" class:primary={injectedCount > 0} onclick={() => (showProblems = true)}>Review…</button>
+      </div>
+    {/if}
 
-        {#if strayItems.length}
-          <div class="problem">
-            <div class="grow col" style="gap:3px;min-width:0">
-              {#if injectedCount}
-                <span><b>A mod added {injectedCount === 1 ? "a file" : `${injectedCount} files`} to the mods folder while the game was running.</b>
-                  Installing other mods behind your back is what malware does, whatever the reason. They load next time the game starts.</span>
-              {:else}
-                <span><b>{strayItems.length === 1 ? "A file" : `${strayItems.length} files`} in the mods folder {strayItems.length === 1 ? "isn't" : "aren't"} part of this profile.</b>
-                  Modifile didn't put {strayItems.length === 1 ? "it" : "them"} there.</span>
-              {/if}
-              <div class="strays">
-                {#each strayItems as { item } (item.rel)}
-                  <span class="small ellipsis">
-                    <code>{item.name}</code>
-                    {#if item.suspect}<span class="bad-text"> put there by <b>{item.suspect}</b> (named in <code>{item.evidence}</code>)</span>
-                    {:else if item.appeared_while_playing}<span class="bad-text"> added while the game was running</span>{/if}
-                  </span>
-                {/each}
-              </div>
-            </div>
-            <div class="col actions">
-              <button class="small primary" onclick={() => resolveStrays(false)}>Move out</button>
-              <button class="small" onclick={() => resolveStrays(true)}>Add to profile</button>
-            </div>
-          </div>
-        {/if}
+    {#if health && showProblems && problemCount}
+      {#key strayKey}
+        <ForeignModal game={view.game} name={view.name} sites={health.strays} review
+          canOwn={view.sites.some((s) => s.can_own)} problems={otherProblems}
+          onproceed={(download) => { onchange(); if (download) ondownload(); }}
+          onclose={() => (showProblems = false)} />
+      {/key}
+    {/if}
 
+    {#snippet otherProblems()}
+      {#if health && (health.duplicates.length || health.missing.length || badFits.length)}
+        <div class="others">
         {#each health.duplicates as dup (dup.mod_id + dup.copies.map((c) => c.id).join())}
           <div class="problem">
             <span class="grow">
@@ -362,16 +379,41 @@
         {/each}
 
         {#each health.missing as gap (gap.id)}
+          {@const lib = libraryFor(gap.id)}
           <div class="problem">
             <span class="grow">
               <b>{nameOf(gap.id)} needs {gap.needs.join(", ")}</b>, which nothing in this profile provides, so it won't load.
             </span>
-            <button class="small" onclick={onadd}>Find it</button>
+            {#if lib}
+              <button class="small primary" onclick={() => addLibrary(lib.id, lib.name)} disabled={isBusy(`lib-${lib.id}`)}>Add {lib.name}</button>
+            {:else}
+              <button class="small" onclick={() => { showProblems = false; onadd(); }}>Find it</button>
+            {/if}
             <button class="small" onclick={() => setEnabled([gap.id], false)}>Turn it off</button>
           </div>
         {/each}
-      </div>
-    {/if}
+
+        {#if badFits.length}
+          <div class="problem">
+            <span class="grow col" style="gap:4px;min-width:0">
+              <span><b>{badFits.length === 1 ? "A mod was" : `${badFits.length} mods were`} built for something else</b>
+                than {loaderName(view.loader)} {view.game_version ?? ""}{health.loader_installed ? ` (build ${health.loader_installed})` : ""},
+                so {badFits.length === 1 ? "it won't" : "they won't"} load:</span>
+              {#each badFits as m (m.id)}
+                <span class="small ellipsis"><b>{title(m)}</b> <span class="bad-text">{fitOf.get(m.id)?.note}</span></span>
+              {/each}
+            </span>
+            <span class="col actions">
+              {#if refetchable && onupdates}
+                <button class="small primary" onclick={() => { showProblems = false; onupdates(); }}>Check mod versions</button>
+              {/if}
+              {#if onloader}<button class="small" onclick={() => { showProblems = false; onloader(); }}>Mod loader…</button>{/if}
+            </span>
+          </div>
+        {/if}
+        </div>
+      {/if}
+    {/snippet}
 
     <div class="toolbar">
       <div class="search"><Icon name="search" size={18} /><input bind:value={text} placeholder="Filter mods" /></div>
@@ -384,6 +426,15 @@
           {/if}
         {/each}
       </div>
+      {#if view.loaders.length || view.game_version}
+        <div class="context small">
+          <span class="muted">Mods for</span>
+          <button class="chip accent" onclick={onloader} disabled={!onloader}
+            title="What this profile's mods must be built for. Change it on the Mod loader tab.">
+            {loaderName(view.loader)}{health?.loader_installed ? ` ${health.loader_installed}` : ""}{view.game_version ? ` · ${view.game_version}` : ""}
+          </button>
+        </div>
+      {/if}
     </div>
 
     {#if selected.size}
@@ -421,6 +472,7 @@
           <span></span>
         </div>
         {#each rows as m (m.id)}
+          {@const fit = fitOf.get(m.id)}
           <div class="tr" class:focus={focus === m.id} class:off={!m.enabled} role="row" tabindex="0"
             onclick={() => (focus = m.id)} onkeydown={(e) => e.key === "Enter" && (focus = m.id)}
             oncontextmenu={(e) => modMenu(e, m)}>
@@ -439,14 +491,19 @@
             </span>
             <span class="ver">
               <span class="mono ellipsis" title={m.version ?? ""}>{m.version ?? "—"}</span>
-              {#if m.upstream}<span class="tiny warn">{m.upstream} out</span>{:else if m.pinned}<span class="tiny faint">held</span>{/if}
+              {#if m.upstream}<span class="tiny warn">{m.upstream} out</span>
+              {:else if fit}<span class="tiny ellipsis" class:faint={fit.verdict !== "bad"} class:bad-text={fit.verdict === "bad"}
+                  title={fit.verdict === "bad" ? fit.note : `Built for ${builtFor(fit)}`}>{builtFor(fit)}</span>
+              {:else if m.pinned}<span class="tiny faint">held</span>{/if}
             </span>
             {#if hasServer}<span class="small" class:muted={m.side === "both"}>{sideLabel[m.side]}</span>{/if}
             <span>
-              {#if !m.enabled}<span class="chip">off</span>
+              {#if !m.enabled && m.parked}<span class="chip warn" title="Switched off by the version change until it has a build for {view.game_version}. It comes back on by itself.">no build yet</span>
+              {:else if !m.enabled}<span class="chip">off</span>
               {:else if failedIds.has(m.id)}<span class="chip bad" title={lastSync?.outcomes.find((o) => o.id === m.id)?.detail}>failed</span>
               {:else if !m.downloaded && downloading}<span class="chip accent"><span class="dl"></span>downloading</span>
               {:else if !m.downloaded}<span class="chip warn" title="Added, but not downloaded yet">not downloaded</span>
+              {:else if fit?.verdict === "bad"}<span class="chip bad" title={fit.note}>won't load</span>
               {:else}<span class="chip good">ready</span>{/if}
             </span>
             <span>
@@ -498,6 +555,19 @@
           {current.downloaded ? current.version : downloading ? "downloading…" : "not downloaded yet"}
         </span>
         {#if current.size}<span>Size</span><span>{bytes(current.size)}</span>{/if}
+        {#if fitOf.get(current.id)}
+          {@const f = fitOf.get(current.id)!}
+          <span>Built for</span>
+          <span>
+            {loaderName(f.loader)}{f.loader_range ? ` ${f.loader_range}` : ""}{f.minecraft ? `, Minecraft ${f.minecraft}` : ""}
+            <br />
+            {#if f.verdict === "bad"}<span class="bad-text small">Won't load: {f.note}.</span>
+            {:else if f.verdict === "ok"}<span class="good small">Loads on {loaderName(view.loader)} {view.game_version ?? ""}.</span>
+            {:else}<span class="muted small">Its file doesn't say enough to tell.</span>{/if}
+          </span>
+        {:else if current.parked}
+          <span>Waiting</span><span class="warn">Switched off until it has a build for {loaderName(view.loader)} {view.game_version}.</span>
+        {/if}
         <span>Updates</span>
         <span>
           {#if current.pinned}held at <code>{current.pinned}</code>{#if current.upstream} (<span class="warn">{current.upstream} is out</span>){/if}
@@ -588,14 +658,19 @@
 <style>
   .problems {
     margin: 15px 20px 0; padding: 12px 15px; border-radius: var(--radius);
-    background: var(--warn-dim); border: 1px solid #5a4a22; display: flex; flex-direction: column; gap: 10px;
+    background: var(--warn-dim); border: 1px solid #5a4a22; display: flex; align-items: center; gap: 12px;
     flex-shrink: 0;
   }
-  .strays { display: flex; flex-direction: column; gap: 3px; }
+  .problems :global(svg) { flex: none; color: var(--warn); }
   .problems.bad { background: var(--bad-dim); border-color: #5e2c2a; }
-  .problem { display: flex; align-items: flex-start; gap: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+  .problems.bad :global(svg) { color: var(--bad); }
+  .problems button { flex: none; }
+  .others { display: flex; flex-direction: column; }
+  .problem { display: flex; align-items: flex-start; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .problem button { flex: none; }
   .problem .actions { gap: 6px; flex: none; }
   .bad-text { color: var(--bad); }
+  .context { display: flex; align-items: center; gap: 8px; margin-left: auto; }
   .broken { max-height: 260px; display: flex; flex-direction: column; gap: 4px; }
   .iconbtn { padding: 0; border: none; background: none; flex: none; cursor: zoom-in; }
   .iconbtn:disabled { cursor: default; opacity: 1; }

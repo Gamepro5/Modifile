@@ -108,7 +108,39 @@ export interface Duplicate { mod_id: string; name: string; copies: { id: string;
 export interface MissingNeed { id: string; name: string; needs: string[] }
 /// A mod that would stop loading, and which of the mods being removed it needs.
 export interface Broken { id: string; name: string; needs: string[] }
-export interface Health { duplicates: Duplicate[]; missing: MissingNeed[]; strays: ForeignSite[] }
+/// What a downloaded mod's own file says it was built for, and whether the
+/// profile can load it. `unknown` when the file does not say enough.
+export interface Fit {
+  id: string;
+  loader: string;
+  minecraft: string | null;
+  loader_range: string | null;
+  verdict: "ok" | "bad" | "unknown";
+  note: string;
+  /// Fixed by updating the loader, not the mod.
+  needs_newer_loader: boolean;
+}
+/// A library to offer: the loader's essential one, or one mods need.
+export interface Library {
+  id: string;
+  name: string;
+  present: boolean;
+  /// In the profile, but the build downloaded won't load here: why.
+  stale: string | null;
+  /// The mod to fetch afresh when it is stale.
+  stale_id: string | null;
+  needed_by: string[];
+  essential: boolean;
+  why: string;
+}
+export interface Health {
+  duplicates: Duplicate[];
+  missing: MissingNeed[];
+  strays: ForeignSite[];
+  fit: Fit[];
+  libraries: Library[];
+  loader_installed: string | null;
+}
 export interface AdoptReport {
   identified: string[];
   from_files: string[];
@@ -176,6 +208,8 @@ export interface ModRow {
   manual: boolean;
   prerelease: boolean;
   web_url: string;
+  /// Switched off by a game version or loader change, waiting for a build.
+  parked: boolean;
 }
 
 export interface ProfileView {
@@ -200,6 +234,15 @@ export interface ProfileView {
   memory: MemoryChoice | null;
   launch_args: string | null;
   launchable: boolean;
+  /// The game loads mods through a loader, so the profile has a Mod loader tab.
+  has_loader: boolean;
+  loader_name: string | null;
+  /// meta: Fabric, Quilt. archive: BepInEx. installer: Forge, NeoForge (run
+  /// by Modifile). manual: installed by hand from `loader_page`.
+  loader_kind: "meta" | "archive" | "installer" | "manual" | null;
+  loader_page: string | null;
+  /// Things in the mod folders you chose to leave where they are.
+  left_alone: { target: string; target_name: string; rel: string }[];
 }
 
 export interface MemoryChoice {
@@ -261,6 +304,11 @@ export interface UpdateRow {
   published_at: string;
   held: boolean;
   prerelease: boolean;
+  /// What is installed was made for another game version or loader;
+  /// `latest` is the build for the profile's.
+  retarget: boolean;
+  /// `latest` is older than what is installed.
+  older: boolean;
 }
 
 export interface Java { path: string; major: number; version: string }
@@ -417,18 +465,31 @@ export const api = {
     call<LoaderBuild[]>("loader_builds", { game_version, loader }),
   checkCompat: (game: string, name: string, game_version: string | null, loader: string | null) =>
     call<Compat[]>("check_compat", { game, name, game_version, loader }),
+  /// Switch game version and loader. Mods with no build for the new one are
+  /// switched off until they have one; returns those. Downloads nothing.
   applyVersions: (
     game: string,
     name: string,
     game_version: string | null,
     loader: string | null,
     loader_version: string | null,
-    compat: Compat[],
-  ) => call<string[]>("apply_versions", { game, name, game_version, loader, loader_version, compat }),
+  ) => call<string[]>("apply_versions", { game, name, game_version, loader, loader_version }),
   setLoaderVersion: (game: string, name: string, version: string | null) =>
     call<void>("set_loader_version", { game, name, version }),
   installLoader: (game: string, name: string, target: string) =>
     call<string>("install_loader", { game, name, target }),
+  /// Every build of the profile's loader for its game version.
+  loaderVersions: (game: string, name: string) => call<VersionRow[]>("loader_versions", { game, name }),
+  /// Hold the loader at a build (`null` follows the newest) and install it
+  /// into every client. Returns what was installed.
+  useLoaderBuild: (game: string, name: string, version: string | null) =>
+    call<string[]>("use_loader_build", { game, name, version }),
+  /// Turn parked mods back on where a build exists now. Returns their ids.
+  unpark: (game: string, name: string) => call<string[]>("unpark", { game, name }),
+  /// Leave mod-folder items where they are and stop asking (or, with
+  /// `leave` false, ask about them again).
+  leaveForeign: (game: string, name: string, target: string, rels: string[], leave: boolean) =>
+    call<void>("leave_foreign", { game, name, target, rels, leave }),
 
   addMod: (game: string, name: string, id: string) => call<AddOutcome>("add_mod", { game, name, id }),
   /// Add a mod from a file; with `replaces`, it takes the place of that mod

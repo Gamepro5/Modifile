@@ -38,6 +38,17 @@ pub struct ModMeta {
     /// on a server, so what it needs does not matter there.
     #[serde(default = "both")]
     pub side: String,
+    /// The loader its description is written for: `fabric`, `quilt`,
+    /// `forge` or `neoforge`.
+    #[serde(default)]
+    pub loader: String,
+    /// The Minecraft versions it says it runs on, as written in its
+    /// description (`~1.21`, `[1.20.1,1.21)`). `None` when it does not say.
+    #[serde(default)]
+    pub minecraft: Option<String>,
+    /// The loader builds it says it runs on (`>=0.16.0`, `[47,)`).
+    #[serde(default)]
+    pub loader_range: Option<String>,
 }
 
 /// One id a mod will not load without.
@@ -133,7 +144,7 @@ fn read_archive<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, depth: u8) -> Vec<
             if let Some(text) = entry_text(zip, name) {
                 let fallback = entry_text(zip, "META-INF/MANIFEST.MF")
                     .and_then(|m| manifest_value(&m, "Implementation-Version"));
-                mods.extend(forge(&text, fallback.as_deref()));
+                mods.extend(forge(&text, fallback.as_deref(), name.contains("neoforge")));
                 break;
             }
         }
@@ -230,9 +241,8 @@ fn fabric(text: &str) -> Vec<ModMeta> {
         Some("server") => "server",
         _ => "*",
     };
-    let needs = v
-        .get("depends")
-        .and_then(Value::as_object)
+    let deps = v.get("depends").and_then(Value::as_object);
+    let needs = deps
         .map(|deps| {
             deps.keys()
                 .filter(|k| k.as_str() != id)
@@ -247,7 +257,27 @@ fn fabric(text: &str) -> Vec<ModMeta> {
         provides: string_list(v.get("provides")),
         needs,
         side: side.to_string(),
+        loader: "fabric".to_string(),
+        minecraft: deps.and_then(|d| json_range(d.get("minecraft"))),
+        loader_range: deps.and_then(|d| json_range(d.get("fabricloader"))),
     }]
+}
+
+/// A version requirement as Fabric and Quilt write it: one string, or a list
+/// of strings any of which will do. A list is kept joined by ` || `.
+fn json_range(v: Option<&Value>) -> Option<String> {
+    let found = match v? {
+        Value::String(s) => s.trim().to_string(),
+        Value::Array(list) => list
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join(" || "),
+        Value::Object(o) => return json_range(o.get("versions")),
+        _ => return None,
+    };
+    (!found.is_empty()).then_some(found)
 }
 
 fn quilt(text: &str) -> Vec<ModMeta> {
@@ -264,6 +294,14 @@ fn quilt(text: &str) -> Vec<ModMeta> {
         Some("client") => "client",
         Some("dedicated_server") => "server",
         _ => "*",
+    };
+    // `{ "id": "minecraft", "versions": ">=1.20" }` among the requirements.
+    let range_of = |dep: &str| {
+        q.get("depends")
+            .and_then(Value::as_array)?
+            .iter()
+            .find(|d| d.get("id").and_then(Value::as_str) == Some(dep))
+            .and_then(|d| json_range(d.get("versions")))
     };
     let needs = q
         .get("depends")
@@ -298,10 +336,16 @@ fn quilt(text: &str) -> Vec<ModMeta> {
         provides: string_list(q.get("provides")),
         needs,
         side: side.to_string(),
+        loader: "quilt".to_string(),
+        minecraft: range_of("minecraft"),
+        loader_range: range_of("quilt_loader"),
     }]
 }
 
-fn forge(text: &str, jar_version: Option<&str>) -> Vec<ModMeta> {
+/// `neoforge` says the description is `neoforge.mods.toml`, which only
+/// NeoForge reads. A plain `mods.toml` is Forge's, unless it names NeoForge
+/// as a requirement (NeoForge for 1.20.2 to 1.20.4 used the same file name).
+fn forge(text: &str, jar_version: Option<&str>, neoforge: bool) -> Vec<ModMeta> {
     let Ok(doc) = toml::from_str::<toml::Table>(text) else {
         return Vec::new();
     };
@@ -309,9 +353,22 @@ fn forge(text: &str, jar_version: Option<&str>) -> Vec<ModMeta> {
     let Some(mods) = doc.get("mods").and_then(toml::Value::as_array) else {
         return Vec::new();
     };
+    // The version range given for one requirement of one mod.
+    let range = |id: &str, dep: &str| {
+        deps.and_then(|d| d.get(id))
+            .and_then(toml::Value::as_array)?
+            .iter()
+            .find(|d| d.get("modId").and_then(toml::Value::as_str) == Some(dep))
+            .and_then(|d| d.get("versionRange"))
+            .and_then(toml::Value::as_str)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
     mods.iter()
         .filter_map(|m| {
             let id = m.get("modId")?.as_str()?.to_string();
+            let neo = neoforge || range(&id, "neoforge").is_some();
+            let loader = if neo { "neoforge" } else { "forge" };
             let mut version = m
                 .get("version")
                 .and_then(toml::Value::as_str)
@@ -360,14 +417,159 @@ fn forge(text: &str, jar_version: Option<&str>) -> Vec<ModMeta> {
                     .and_then(toml::Value::as_str)
                     .unwrap_or(&id)
                     .to_string(),
-                id,
                 version,
                 provides: Vec::new(),
                 needs,
                 side: "*".to_string(),
+                minecraft: range(&id, "minecraft"),
+                loader_range: range(&id, loader),
+                loader: loader.to_string(),
+                id,
             })
         })
         .collect()
+}
+
+/// One version's numbers, `1.21.1-pre2` as `[1, 21, 1]`: what comes after
+/// the numbers (a pre-release tag, a build note) is not compared.
+fn version_numbers(v: &str) -> Option<Vec<u64>> {
+    let v = v.trim().trim_start_matches(['v', 'V']);
+    let head: String = v.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    // A letter straight after the numbers is a snapshot name (`24w14a`),
+    // not a version with a tag after it (`1.21-pre1`).
+    if v[head.len()..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let parts: Vec<u64> = head
+        .split('.')
+        .filter(|p| !p.is_empty())
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    (!parts.is_empty()).then_some(parts)
+}
+
+/// Compare two versions' numbers, a missing part counting as 0, so `1.21`
+/// and `1.21.0` are the same version.
+fn cmp_numbers(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
+    for i in 0..a.len().max(b.len()) {
+        let ord = a.get(i).unwrap_or(&0).cmp(b.get(i).unwrap_or(&0));
+        if ord.is_ne() {
+            return ord;
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+/// Whether `version` is inside a requirement as a mod states it: Maven's
+/// `[1.20.1,1.21)` (Forge, NeoForge) or Fabric's `>=1.20 <1.21`, `~1.21`,
+/// `1.21.x`, with `||` between alternatives.
+///
+/// `None` when either side cannot be read (a snapshot name like `24w14a`,
+/// a requirement in a form this does not know). Not knowing is never
+/// reported as "will not work".
+pub fn in_range(version: &str, range: &str) -> Option<bool> {
+    let have = version_numbers(version)?;
+    let range = range.trim();
+    if range.is_empty() || range == "*" {
+        return Some(true);
+    }
+    if range.starts_with('[') || range.starts_with('(') {
+        return maven_range(&have, range);
+    }
+    let mut any_known = false;
+    for alternative in range.split("||") {
+        match fabric_range(&have, alternative) {
+            Some(true) => return Some(true),
+            Some(false) => any_known = true,
+            None => {}
+        }
+    }
+    any_known.then_some(false)
+}
+
+/// `[1.20,1.21)`, `[47,)`, `[1.20.1]`, and several ranges side by side:
+/// `[1.18,1.19),[1.20,)`.
+fn maven_range(have: &[u64], range: &str) -> Option<bool> {
+    use std::cmp::Ordering::*;
+    let mut rest = range;
+    let mut any = false;
+    while let Some(open) = rest.find(['[', '(']) {
+        let close = rest[open..].find([']', ')'])? + open;
+        let inclusive_low = &rest[open..open + 1] == "[";
+        let inclusive_high = &rest[close..close + 1] == "]";
+        let inside = &rest[open + 1..close];
+        let ok = match inside.split_once(',') {
+            None => cmp_numbers(have, &version_numbers(inside)?) == Equal,
+            Some((low, high)) => {
+                let low_ok = match low.trim() {
+                    "" => true,
+                    l => {
+                        let ord = cmp_numbers(have, &version_numbers(l)?);
+                        ord == Greater || (inclusive_low && ord == Equal)
+                    }
+                };
+                let high_ok = match high.trim() {
+                    "" => true,
+                    h => {
+                        let ord = cmp_numbers(have, &version_numbers(h)?);
+                        ord == Less || (inclusive_high && ord == Equal)
+                    }
+                };
+                low_ok && high_ok
+            }
+        };
+        if ok {
+            return Some(true);
+        }
+        any = true;
+        rest = &rest[close + 1..];
+    }
+    any.then_some(false)
+}
+
+/// One Fabric alternative: predicates separated by spaces, all of which
+/// must hold.
+fn fabric_range(have: &[u64], alternative: &str) -> Option<bool> {
+    use std::cmp::Ordering::*;
+    let mut seen = false;
+    for predicate in alternative.split_whitespace() {
+        seen = true;
+        let (op, rest) = ["<=", ">=", "<", ">", "=", "~", "^"]
+            .iter()
+            .find_map(|op| predicate.strip_prefix(op).map(|r| (*op, r)))
+            .unwrap_or(("", predicate));
+        if rest == "*" || rest.eq_ignore_ascii_case("x") {
+            continue;
+        }
+        // `1.21.x`: the numbers before the wildcard must match.
+        let wildcard = rest.split('.').position(|p| p == "x" || p == "X" || p == "*");
+        let fixed = match wildcard {
+            Some(at) => rest.split('.').take(at).collect::<Vec<_>>().join("."),
+            None => rest.to_string(),
+        };
+        let want = version_numbers(&fixed)?;
+        let ord = cmp_numbers(have, &want);
+        let ok = match (op, wildcard) {
+            (_, Some(at)) => have.len() >= at && have[..at] == want[..at.min(want.len())],
+            (">=", _) => ord != Less,
+            ("<=", _) => ord != Greater,
+            (">", _) => ord == Greater,
+            ("<", _) => ord == Less,
+            // `~1.21` is 1.21.anything; `~1.21.1` is 1.21.1 and later 1.21s.
+            ("~", _) => {
+                let fixed = if want.len() >= 2 { 2 } else { 1 };
+                ord != Less && have.len() >= fixed && have[..fixed - 1] == want[..fixed - 1]
+                    && have.get(fixed - 1) == want.get(fixed - 1)
+            }
+            // `^1.20.1` is 1.20.1 up to, not including, 2.
+            ("^", _) => ord != Less && have.first() == want.first(),
+            _ => ord == Equal,
+        };
+        if !ok {
+            return Some(false);
+        }
+    }
+    seen.then_some(true)
 }
 
 /// Order two version strings by their numbers, for guessing which of two
@@ -396,7 +598,9 @@ impl MetaCache {
     /// The version is in the name: reading more fields later starts over
     /// rather than trusting entries that never had them.
     pub fn open(cache_dir: &Path) -> Self {
-        let path = cache_dir.join("modmeta-1.json");
+        // The first version's cache read no loader or version ranges.
+        let _ = std::fs::remove_file(cache_dir.join("modmeta-1.json"));
+        let path = cache_dir.join("modmeta-2.json");
         let map = std::fs::read(&path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -501,6 +705,62 @@ side = "BOTH"
     #[test]
     fn a_resource_pack_is_not_a_mod() {
         assert!(read(jar(&[("pack.mcmeta", b"{}")])).is_empty());
+    }
+
+    #[test]
+    fn each_description_says_its_loader_and_what_it_runs_on() {
+        let fabric = read(jar(&[(
+            "fabric.mod.json",
+            br#"{"id":"sodium","version":"0.6","depends":{"fabricloader":">=0.16.0","minecraft":["~1.21", "1.20.6"]}}"#,
+        )]));
+        assert_eq!(fabric[0].loader, "fabric");
+        assert_eq!(fabric[0].minecraft.as_deref(), Some("~1.21 || 1.20.6"));
+        assert_eq!(fabric[0].loader_range.as_deref(), Some(">=0.16.0"));
+
+        let neo = br#"
+[[mods]]
+modId = "create"
+[[dependencies.create]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1.0,)"
+[[dependencies.create]]
+modId = "minecraft"
+type = "required"
+versionRange = "[1.21.1,1.21.2)"
+"#;
+        let neo = read(jar(&[("META-INF/mods.toml", neo)]));
+        assert_eq!(neo[0].loader, "neoforge");
+        assert_eq!(neo[0].minecraft.as_deref(), Some("[1.21.1,1.21.2)"));
+        assert_eq!(neo[0].loader_range.as_deref(), Some("[21.1.0,)"));
+
+        let forge = read(jar(&[("META-INF/mods.toml", b"[[mods]]\nmodId = \"jei\"\n")]));
+        assert_eq!(forge[0].loader, "forge");
+        assert_eq!(forge[0].minecraft, None);
+    }
+
+    #[test]
+    fn version_requirements_are_read_the_way_loaders_read_them() {
+        // Maven ranges (Forge, NeoForge).
+        assert_eq!(in_range("1.20.1", "[1.20.1,1.21)"), Some(true));
+        assert_eq!(in_range("1.21", "[1.20.1,1.21)"), Some(false));
+        assert_eq!(in_range("47.3.0", "[47,)"), Some(true));
+        assert_eq!(in_range("46.0.1", "[47,)"), Some(false));
+        assert_eq!(in_range("1.19.2", "[1.18,1.19),[1.19.2]"), Some(true));
+        // Fabric's predicates.
+        assert_eq!(in_range("1.21.1", "~1.21"), Some(true));
+        assert_eq!(in_range("1.22", "~1.21"), Some(false));
+        assert_eq!(in_range("1.21.1", ">=1.21- <1.21.2"), Some(true));
+        assert_eq!(in_range("1.21.3", ">=1.21- <1.21.2"), Some(false));
+        assert_eq!(in_range("1.20.4", "1.20.x"), Some(true));
+        assert_eq!(in_range("1.21", "1.20.x"), Some(false));
+        assert_eq!(in_range("1.21", "1.21.0"), Some(true));
+        assert_eq!(in_range("0.15.11", ">=0.16.0"), Some(false));
+        assert_eq!(in_range("1.20.6", "~1.21 || 1.20.6"), Some(true));
+        assert_eq!(in_range("1.21.4", "*"), Some(true));
+        // Not knowing is not "no".
+        assert_eq!(in_range("24w14a", ">=1.20"), None);
+        assert_eq!(in_range("1.21", "something odd"), None);
     }
 
     #[test]
