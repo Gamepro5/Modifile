@@ -551,10 +551,18 @@
       <p>
         {view.game_name} loads mods only through {l.name}, and it isn't installed{l.state === "wrong"
           ? ` for ${view.game_name} ${view.game_version ?? ""}`
-          : ""}. Without it the mods go in and the game runs without them. {loaderHow}
+          : ""}. {game === "minecraft"
+          ? "Without it the launcher starts whatever the profile was set to before, and the mods won't load."
+          : "Without it the mods go in and the game runs without them."} {loaderHow}
       </p>
       {#snippet footer()}
-        <button class="ghost" onclick={() => { loaderAsk = null; oldLoaderFirst(next); }}>Continue without it</button>
+        <!-- Minecraft has no "without it": the launcher entry would start the
+             old version, which is how every mod ended up refusing to load. -->
+        {#if game !== "minecraft"}
+          <button class="ghost" onclick={() => { loaderAsk = null; oldLoaderFirst(next); }}>Continue without it</button>
+        {:else}
+          <button class="ghost" onclick={() => (loaderAsk = null)}>Cancel</button>
+        {/if}
         <button class="primary" disabled={isBusy(`loader-${key}-${missingLoader.target_id}`)}
           onclick={async () => {
             if (!(await installMissingLoader())) return;

@@ -783,6 +783,11 @@ async fn profile_view(state: State<'_, App>, game: String, name: String) -> Res<
                 play_note = "The game is already running.".into();
             } else {
                 can_play = true;
+                if engine.plays_in_game_folder(pack, &profile, &site.target.id) {
+                    play_note = "Activates this profile in the game folder, then opens the Minecraft \
+                                 Launcher on it, with your worlds and settings."
+                        .into();
+                }
             }
         }
         sites.push(SiteView {
@@ -1157,7 +1162,16 @@ async fn install_loader(app: AppHandle, state: State<'_, App>, game: String, nam
     say(&app, "info", format!("Installing the loader for {}…", site.target.name));
     let done = engine.install_loader(pack, &profile, &root).await.map_err(err)?;
     say(&app, "good", format!("Installed {done}."));
+    warn_open_launcher(&app, &engine, &profile);
     Ok(done)
+}
+
+/// Say so when the Minecraft Launcher is open and holds an older copy of the
+/// profile's entry than the one just written: it would start the old version.
+fn warn_open_launcher(app: &AppHandle, engine: &Engine, profile: &Profile) {
+    if let Some(why) = engine.launcher_message(&profile.name) {
+        say(app, "warn", why);
+    }
 }
 
 /// Every build of the profile's loader for its game version, newest first,
@@ -1224,6 +1238,7 @@ async fn use_loader_build(
         say(&app, "good", format!("Installed {installed}."));
         done.push(installed);
     }
+    warn_open_launcher(&app, &engine, &profile);
     Ok(done)
 }
 
@@ -1745,7 +1760,23 @@ async fn activate(app: AppHandle, state: State<'_, App>, game: String, name: Str
         say(&app, "good", format!("{}: {}", site.target.name, placed(&report)));
         report_skipped(&app, &report.skipped);
     }
-    let _ = engine.refresh_launcher_profile(pack, &profile);
+    // Activated Minecraft mods are started from the launcher entry, so it
+    // must select the loader for the profile's own game version.
+    if let Ok(None) = engine.refresh_launcher_profile(pack, &profile) {
+        if Engine::is_minecraft(pack) && profile.loader.is_some() {
+            say(
+                &app,
+                "warn",
+                format!(
+                    "The loader is not installed for Minecraft {} yet, so the launcher entry for {} \
+                     still starts the version it was set to before. Install it on the Mod loader tab.",
+                    profile.game_version.as_deref().unwrap_or("?"),
+                    profile.name
+                ),
+            );
+        }
+    }
+    warn_open_launcher(&app, &engine, &profile);
     Ok(())
 }
 
@@ -1994,8 +2025,10 @@ async fn play(app: AppHandle, state: State<'_, App>, game: String, name: String)
         .or(site.dir.clone())
         .ok_or("the game folder was not found")?;
     // A doorstop game plays from an instance, under a record of its own, so
-    // whatever is activated in the game folder stays as it is.
-    if !site.is_own() && pack.instancing().is_some() {
+    // whatever is activated in the game folder stays as it is. Minecraft
+    // installed into the game folder plays there: `play` activates it.
+    let in_game_folder = engine.plays_in_game_folder(pack, &profile, &site.target.id);
+    if !site.is_own() && pack.instancing().is_some() && !in_game_folder {
         let lock = Lock::load(&state.paths.lock_file(&profile.id())).map_err(err)?;
         engine
             .deploy_play(pack, &profile, &lock, &site.target, &root, DeployOptions::default())

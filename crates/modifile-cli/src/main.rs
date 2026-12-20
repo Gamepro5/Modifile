@@ -939,18 +939,22 @@ fn cmd_play(
 
     // Play installs into the profile's own tree, which is not where Activate
     // puts things, so this runs whether or not the profile is activated, and
-    // leaves whatever is activated in the game folder alone.
+    // leaves whatever is activated in the game folder alone. Minecraft
+    // installed into the game folder is the exception: there `play` activates
+    // it and starts the game in `.minecraft` itself.
     let lock = modifile_core::profile::Lock::load(&engine.paths.lock_file(&profile.id()))?;
-    let (_, report) = engine.deploy_play(
-        pack,
-        &profile,
-        &lock,
-        &chosen,
-        &root,
-        modifile_core::engine::DeployOptions::default(),
-    )?;
-    if report.linked > 0 {
-        println!("{} file(s) placed in this profile's own folder.", report.linked);
+    if !engine.plays_in_game_folder(pack, &profile, &chosen.id) {
+        let (_, report) = engine.deploy_play(
+            pack,
+            &profile,
+            &lock,
+            &chosen,
+            &root,
+            modifile_core::engine::DeployOptions::default(),
+        )?;
+        if report.linked > 0 {
+            println!("{} file(s) placed in this profile's own folder.", report.linked);
+        }
     }
 
     // A file a mod wrote into the mods folder while the game last ran would

@@ -3205,6 +3205,15 @@ impl Engine {
         })
     }
 
+    /// Whether Play for this target activates the profile into the game
+    /// folder and starts the game there (Minecraft installed "into the game
+    /// folder"), rather than building a separate instance first.
+    pub fn plays_in_game_folder(&self, pack: &CompiledPack, profile: &Profile, target: &str) -> bool {
+        pack.instancing()
+            .is_some_and(|r| r.kind == crate::pack::InstanceKind::MinecraftLauncher)
+            && self.site(pack, profile, target).is_some_and(|s| !s.is_own())
+    }
+
     /// Start the game with this profile's instance.
     ///
     /// Play only exists for games that can be pointed at a directory of their
@@ -3212,6 +3221,8 @@ impl Engine {
     /// folder is untouched, and quitting — or crashing, or losing power —
     /// leaves nothing to undo. A game that cannot do that is refused here
     /// rather than given a Play button that quietly modifies the install.
+    /// Minecraft installed into the game folder is the exception the person
+    /// chose: there Play is Activate, then the launcher.
     pub fn play(
         &self,
         pack: &CompiledPack,
@@ -3230,15 +3241,34 @@ impl Engine {
             )));
         };
 
-        // A profile with a folder of its own on the client is the easy case:
-        // the folder is installed already, and the launcher entry points at it
-        // with the right loader selected.
+        // Minecraft starts from its launcher entry, which names the folder the
+        // game runs in. With a folder of its own, that folder; installed "into
+        // the game folder", `.minecraft` itself, exactly as the person would
+        // start it: Play is Activate and then the launcher, with their worlds,
+        // settings and resource packs. (It used to build a separate instance
+        // folder for this too, a blank game nobody asked for.)
         if let Some(site) = self
             .site(pack, profile, &target.id)
-            .filter(|s| s.is_own() && rules.kind == crate::pack::InstanceKind::MinecraftLauncher)
+            .filter(|_| rules.kind == crate::pack::InstanceKind::MinecraftLauncher)
         {
             let lock = Lock::load(&self.paths.lock_file(&profile.id()))?;
-            self.deploy_own(pack, profile, &lock, &site, DeployOptions::default())?;
+            if site.is_own() {
+                self.deploy_own(pack, profile, &lock, &site, DeployOptions::default())?;
+            } else {
+                let dir = site.dir.clone().ok_or_else(|| Error::RootMissing {
+                    target: target.name.clone(),
+                    path: "(not found)".to_string(),
+                })?;
+                // What an earlier Play put in a separate instance comes back
+                // out; anything the game wrote there stays.
+                let played = Manifest::load(&self.paths.play_manifest_file(&profile.id(), &target.id))?
+                    .is_some_and(|m| m.active);
+                if played {
+                    self.undeploy_play(pack, &profile.id(), target, DeployOptions::default())?;
+                }
+                let plan = self.plan(pack, profile, &lock, target, &dir)?;
+                self.deploy(pack, target, &plan, &profile.id(), DeployOptions::default())?;
+            }
             if self.refresh_launcher_profile(pack, profile)?.is_none() {
                 return Err(Error::other(format!(
                     "{} is not installed for Minecraft {} yet, so the launcher would start the \
@@ -3246,6 +3276,9 @@ impl Engine {
                     profile.loader.as_deref().unwrap_or("The loader"),
                     profile.game_version.as_deref().unwrap_or("?")
                 )));
+            }
+            if let Some(why) = self.launcher_message(&profile.name) {
+                return Err(Error::other(why));
             }
             let method = self
                 .launch_method(pack, target, root)
@@ -3292,19 +3325,25 @@ impl Engine {
             // Minecraft's launcher owns the process; Modifile writes a profile
             // pointing at the instance and opens the launcher.
             crate::pack::InstanceKind::MinecraftLauncher => {
-                // Select the loader, not `latest-release`, which is what this
-                // used to leave and why a Fabric profile launched vanilla.
-                let version = self
-                    .client_version_id(pack, profile)
-                    .unwrap_or_else(|| "latest-release".to_string());
+                // Select the loader for the profile's own game version. With
+                // none installed there is nothing right to select: leaving the
+                // entry as it was starts the loader for the version the profile
+                // used to be on, and every mod refuses to load.
+                let Some(version) = self.client_version_id(pack, profile) else {
+                    return Err(Error::other(format!(
+                        "{} is not installed for Minecraft {} yet, so the launcher would start \
+                         the wrong game. Install it on the Mod loader tab first.",
+                        crate::minecraft::Loader::parse(profile.loader.as_deref())
+                            .map(|l| l.name())
+                            .unwrap_or("The loader"),
+                        profile.game_version.as_deref().unwrap_or("?")
+                    )));
+                };
                 let java = self.java_args(pack, profile);
-                crate::minecraft::write_launcher_profile(
-                    root,
-                    &profile.name,
-                    Some(&instance),
-                    &version,
-                    java.as_deref(),
-                )?;
+                self.write_launcher_entry(root, &profile.name, Some(&instance), &version, java.as_deref())?;
+                if let Some(why) = self.launcher_message(&profile.name) {
+                    return Err(Error::other(why));
+                }
                 crate::launch::LaunchArgs::default()
             }
         };

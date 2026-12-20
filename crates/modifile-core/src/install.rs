@@ -797,14 +797,73 @@ impl Engine {
             std::fs::create_dir_all(dir).ok();
         }
         let java = self.java_args(pack, profile);
-        crate::minecraft::write_launcher_profile(
-            mc_dir,
-            &profile.name,
-            game_dir.as_deref(),
-            &version,
-            java.as_deref(),
-        )?;
+        self.write_launcher_entry(mc_dir, &profile.name, game_dir.as_deref(), &version, java.as_deref())?;
         Ok(Some(version))
+    }
+
+    /// Write a profile's launcher entry, remembering when it changed the
+    /// version while the Minecraft Launcher was open: that launcher never
+    /// reads the change, and writes its old copy back over it.
+    pub fn write_launcher_entry(
+        &self,
+        mc_dir: &Path,
+        profile_name: &str,
+        game_dir: Option<&Path>,
+        version: &str,
+        java: Option<&str>,
+    ) -> Result<()> {
+        let before = crate::minecraft::launcher_entry_version(mc_dir, profile_name);
+        crate::minecraft::write_launcher_profile(mc_dir, profile_name, game_dir, version, java)?;
+        if before.as_deref() != Some(version) {
+            if let Some(started) = crate::minecraft::launcher_started() {
+                let marker = self.launcher_marker(profile_name);
+                if let Some(dir) = marker.parent() {
+                    std::fs::create_dir_all(dir).ok();
+                }
+                std::fs::write(&marker, started.to_string()).ok();
+            }
+        }
+        Ok(())
+    }
+
+    fn launcher_marker(&self, profile_name: &str) -> PathBuf {
+        // Not under `state`, which holds one folder per game.
+        self.paths
+            .home
+            .join("launcher-stale")
+            .join(crate::minecraft::launcher_key(profile_name))
+    }
+
+    /// Whether the open Minecraft Launcher still holds an older copy of this
+    /// profile's entry than the file: the version changed while it was open.
+    /// Starting the game from it would start the old version.
+    pub fn launcher_holds_old_entry(&self, profile_name: &str) -> bool {
+        let marker = self.launcher_marker(profile_name);
+        let Some(started) = crate::minecraft::launcher_started() else {
+            // Closed: the next launcher to open reads the file as it is.
+            std::fs::remove_file(&marker).ok();
+            return false;
+        };
+        match std::fs::read_to_string(&marker).ok().and_then(|s| s.trim().parse::<u64>().ok()) {
+            Some(when) if when == started => true,
+            Some(_) => {
+                // A launcher opened since the change, and read it.
+                std::fs::remove_file(&marker).ok();
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// What to tell someone about to play, when the open launcher holds an
+    /// old copy of this profile's entry.
+    pub fn launcher_message(&self, profile_name: &str) -> Option<String> {
+        self.launcher_holds_old_entry(profile_name).then(|| {
+            "The Minecraft Launcher is open, and it only reads its profiles when it starts, so it \
+             still has the old version for this profile (and would write it back). Close the \
+             Minecraft Launcher completely, then press Play here."
+                .to_string()
+        })
     }
 
     /// How much memory this profile's game gets, and why — or `None` for a
