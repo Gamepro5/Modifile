@@ -1361,6 +1361,40 @@ pub fn write_launcher_profile(
     Ok(())
 }
 
+/// The version a profile's launcher entry selects now, as the file says.
+pub fn launcher_entry_version(mc_dir: &Path, profile_name: &str) -> Option<String> {
+    let raw = std::fs::read(mc_dir.join("launcher_profiles.json")).ok()?;
+    let file: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    file.get("profiles")?
+        .get(launcher_key(profile_name))?
+        .get("lastVersionId")?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// When the Minecraft Launcher is open: the time (seconds since the epoch)
+/// its oldest process started, which tells one session of it from the next.
+///
+/// It matters because the launcher reads `launcher_profiles.json` once, when
+/// it starts, and writes its own copy back over it later (after a game
+/// exits, say). A change Modifile makes while it is open is never seen by
+/// it, and is undone.
+pub fn launcher_started() -> Option<u64> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+    const NAMES: [&str; 3] = ["MinecraftLauncher.exe", "Minecraft.exe", "minecraft-launcher"];
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    system
+        .processes()
+        .values()
+        .filter(|p| {
+            let name = p.name().to_string_lossy();
+            NAMES.iter().any(|n| name.eq_ignore_ascii_case(n))
+        })
+        .map(|p| p.start_time())
+        .min()
+}
+
 /// Take a profile's launcher entry back out, when the profile is deleted.
 pub fn remove_launcher_profile(mc_dir: &Path, profile_name: &str) -> Result<()> {
     let path = mc_dir.join("launcher_profiles.json");
@@ -1540,6 +1574,8 @@ mod tests {
         assert_eq!(entry["gameDir"], instance.to_string_lossy().as_ref());
         assert!(value["profiles"]["vanilla"].is_object());
         assert_eq!(value["settings"]["keepAlive"], true);
+        assert_eq!(launcher_entry_version(&dir, "my pack").as_deref(), Some("1.20.1-forge-47.3.0"));
+        assert_eq!(launcher_entry_version(&dir, "another pack"), None);
 
         remove_launcher_profile(&dir, "my pack").unwrap();
         let value: serde_json::Value =
