@@ -7,7 +7,7 @@
   import Icon from "./Icon.svelte";
   import Thumb from "./Thumb.svelte";
 
-  const PACK_GUIDE = "https://github.com/Gamepro5/Modifile#writing-a-game-pack";
+  const PACK_GUIDE = "https://gameprog.dev/modifile/documentation";
   const ASK_FOR_ONE = "https://github.com/Gamepro5/Modifile/issues";
 
   let query = $state("");
