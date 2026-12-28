@@ -46,8 +46,9 @@ say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 if [ "$bootstrap" = 1 ]; then
 	say "Installing build dependencies (sudo)"
 	if ! command -v apt-get >/dev/null 2>&1; then
-		echo "--bootstrap only knows apt. See the Linux section of README.md" >&2
-		echo "for the Fedora package list, then re-run without --bootstrap." >&2
+		echo "--bootstrap only knows apt. On Fedora, install these and re-run without it:" >&2
+		echo "  sudo dnf install gcc gcc-c++ cmake pkgconf-pkg-config file webkit2gtk4.1-devel \\" >&2
+		echo "    gtk3-devel libsoup3-devel javascriptcoregtk4.1-devel librsvg2-devel libxdo-devel openssl-devel" >&2
 		exit 1
 	fi
 	sudo apt-get update
